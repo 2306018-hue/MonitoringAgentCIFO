@@ -289,7 +289,7 @@ export default function SettingsPage() {
       showToast("Configuration successfully updated and persisted!");
     } catch (err: any) {
       console.error("Update settings error:", err);
-      showToast(err.response?.data?.message || err.message || "Update failed", "error");
+      showToast(err.response?.data?.detail || err.response?.data?.message || err.message || "Update failed", "error");
     } finally {
       setSaving(false);
     }

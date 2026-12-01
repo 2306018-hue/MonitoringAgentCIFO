@@ -80,6 +80,50 @@ describe("aiService", () => {
     expect(result.status).toBe("success");
   });
 
+  it("should route tool rejection to /reject and normalize backend audit response", async () => {
+    vi.mocked(apiClient.post).mockResolvedValueOnce({
+      data: {
+        id: "audit-1",
+        approval_status: "rejected",
+        execution_result: "Action rejected by user",
+      },
+    });
+
+    const result = await aiService.approveTool({
+      session_id: "sess-1",
+      tool_call_id: "audit-1",
+      approved: false,
+      reason: "Maintenance freeze",
+    });
+
+    expect(apiClient.post).toHaveBeenCalledWith("/api/v1/ai/tools/audit-1/reject", {
+      session_id: "sess-1",
+      approved: false,
+      reason: "Maintenance freeze",
+    });
+    expect(result.status).toBe("rejected");
+    expect(result.message).toBe("Action rejected by user");
+  });
+
+  it("should normalize backend AI usage stats fields", async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: {
+        total_tokens: 500,
+        prompt_tokens: 300,
+        completion_tokens: 200,
+        total_cost_usd: 0.01,
+        request_count: 7,
+        model_breakdown: { "gemini-2.0-flash": 5, "gpt-4o-mini": 2 },
+      },
+    });
+
+    const stats = await aiService.getUsageStats();
+    expect(stats.total_calls).toBe(7);
+    expect(stats.prompt_tokens).toBe(300);
+    expect(stats.completion_tokens).toBe(200);
+    expect(stats.active_model).toBe("gemini-2.0-flash");
+  });
+
   it("should trigger automated incident RCA", async () => {
     const mockRCA = {
       incident_id: "inc-99",

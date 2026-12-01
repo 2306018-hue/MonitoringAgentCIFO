@@ -61,13 +61,18 @@ func (s *dockerServiceImpl) ListContainers(ctx context.Context, statusFilter str
 		return nil, err
 	}
 
+	filter := strings.ToLower(strings.TrimSpace(statusFilter))
+
 	result := make([]model.ContainerSummary, 0, len(raw))
 	for _, c := range raw {
 		state := strings.ToLower(c.State)
-		if statusFilter == "running" && state != "running" {
+		if filter == "running" && state != "running" {
 			continue
 		}
-		if statusFilter == "stopped" && state == "running" {
+		if filter == "stopped" && state == "running" {
+			continue
+		}
+		if filter == "exited" && state != "exited" {
 			continue
 		}
 

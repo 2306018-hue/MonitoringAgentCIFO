@@ -22,9 +22,11 @@ type Config struct {
 	DockerHost     string
 	ArgoCDURL      string
 	ArgoCDToken    string
-	TelegramToken    string
-	TelegramChatID   string
-	AIServiceURL     string
+	TelegramToken      string
+	TelegramChatID     string
+	AIServiceURL       string
+	VictoriaMetricsURL string
+	AlertmanagerSecret string
 	LogLevel         string
 	AllowedOrigins   []string
 	KeycloakURL      string
@@ -61,6 +63,8 @@ func Load() (*Config, error) {
 	telegramToken := getEnv("TELEGRAM_BOT_TOKEN", "")
 	telegramChatID := getEnv("TELEGRAM_CHAT_ID", "")
 	aiServiceURL := getEnv("AI_SERVICE_URL", "http://localhost:8000")
+	vmURL := getEnv("VICTORIAMETRICS_URL", "http://localhost:8428")
+	alertSecret := getEnv("ALERTMANAGER_WEBHOOK_SECRET", "")
 	logLevel := getEnv("LOG_LEVEL", "INFO")
 	originsStr := getEnv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,http://localhost:5173")
 	kcURL := getEnv("KEYCLOAK_URL", "http://localhost:8180")
@@ -133,9 +137,11 @@ func Load() (*Config, error) {
 		DockerHost:       dockerHost,
 		ArgoCDURL:        argocdURL,
 		ArgoCDToken:      argocdToken,
-		TelegramToken:    telegramToken,
-		TelegramChatID:   telegramChatID,
-		AIServiceURL:     aiServiceURL,
+		TelegramToken:      telegramToken,
+		TelegramChatID:     telegramChatID,
+		AIServiceURL:       aiServiceURL,
+		VictoriaMetricsURL: vmURL,
+		AlertmanagerSecret: alertSecret,
 		LogLevel:         logLevel,
 		AllowedOrigins:   origins,
 		KeycloakURL:      kcURL,

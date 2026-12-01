@@ -29,14 +29,9 @@ spec:
             - name: http
               containerPort: 8000
               protocol: TCP
-            - name: grpc
-              containerPort: 50051
-              protocol: TCP
           env:
             - name: HTTP_PORT
               value: {{ .Values.aiService.env.HTTP_PORT | quote }}
-            - name: GRPC_PORT
-              value: {{ .Values.aiService.env.GRPC_PORT | quote }}
             - name: ENVIRONMENT
               value: {{ .Values.aiService.env.ENVIRONMENT | quote }}
             - name: PRIMARY_MODEL

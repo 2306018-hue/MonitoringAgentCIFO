@@ -115,4 +115,30 @@ describe("ToolApproval Component", () => {
     expect(screen.getByText("rejected")).toBeDefined();
     expect(screen.queryByRole("button", { name: /Approve & Execute/i })).toBeNull();
   });
+
+  it("prefers approval_id over tool call id when invoking callbacks", async () => {
+    const handleApprove = vi.fn().mockResolvedValue(undefined);
+    const toolWithApprovalId: ToolCallInfo = {
+      id: "local-call-1",
+      approval_id: "audit-uuid-999",
+      name: "restart_deployment",
+      parameters: { deployment_name: "api", namespace: "default" },
+      requires_approval: true,
+      status: "requires_approval",
+    };
+
+    render(
+      <ToolApproval
+        toolCall={toolWithApprovalId}
+        onApprove={handleApprove}
+        onReject={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve & Execute/i }));
+
+    await waitFor(() => {
+      expect(handleApprove).toHaveBeenCalledWith("audit-uuid-999");
+    });
+  });
 });

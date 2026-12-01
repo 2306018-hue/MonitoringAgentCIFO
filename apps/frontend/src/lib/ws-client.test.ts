@@ -14,6 +14,13 @@ describe("WebSocketClient", () => {
     expect(client.getStatus()).toBe("disconnected");
   });
 
+  it("does not connect without access token in localStorage", () => {
+    const rawClient = new WebSocketClient();
+    localStorage.removeItem("cifo_access_token");
+    rawClient.connect();
+    expect(rawClient.getStatus()).toBe("disconnected");
+  });
+
   it("registers and triggers status handlers", () => {
     const statusHandler = vi.fn();
     client.onStatusChange(statusHandler);

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +19,10 @@ type HealthHandler struct {
 	db         *pgxpool.Pool
 	redis      *redis.Client
 	dockerHost string
+	k8sReady   bool
+	argoReady  bool
+	aiURL      string
+	vmURL      string
 }
 
 // NewHealthHandler creates handler
@@ -27,6 +32,14 @@ func NewHealthHandler(db *pgxpool.Pool, r *redis.Client, dockerHost string) *Hea
 		redis:      r,
 		dockerHost: dockerHost,
 	}
+}
+
+// SetSubsystemChecks configures optional subsystem probes for /api/v1/monitoring/health.
+func (h *HealthHandler) SetSubsystemChecks(k8sReady, argoReady bool, aiURL, vmURL string) {
+	h.k8sReady = k8sReady
+	h.argoReady = argoReady
+	h.aiURL = strings.TrimRight(strings.TrimSpace(aiURL), "/")
+	h.vmURL = strings.TrimRight(strings.TrimSpace(vmURL), "/")
 }
 
 // Liveness handles liveness check
@@ -92,11 +105,94 @@ func (h *HealthHandler) Readiness(c echo.Context) error {
 	})
 }
 
+// SystemHealth returns detailed subsystem probe status for the monitoring dashboard.
+func (h *HealthHandler) SystemHealth(c echo.Context) error {
+	ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
+	defer cancel()
+
+	checks := make(map[string]string)
+	if h.db != nil {
+		if err := h.db.Ping(ctx); err != nil {
+			checks["database"] = "unhealthy"
+		} else {
+			checks["database"] = "connected"
+		}
+	} else {
+		checks["database"] = "not_configured"
+	}
+
+	if h.redis != nil {
+		if err := h.redis.Ping(ctx).Err(); err != nil {
+			checks["redis"] = "unhealthy"
+		} else {
+			checks["redis"] = "connected"
+		}
+	} else {
+		checks["redis"] = "not_configured"
+	}
+
+	checks["docker"] = h.checkDocker(ctx)
+	if h.k8sReady {
+		checks["kubernetes"] = "connected"
+	} else {
+		checks["kubernetes"] = "unavailable"
+	}
+	if h.argoReady {
+		checks["argocd"] = "connected"
+	} else {
+		checks["argocd"] = "unavailable"
+	}
+	checks["ai_service"] = checkHTTPHealth(ctx, h.aiURL, "/healthz")
+	checks["victoriametrics"] = checkHTTPHealth(ctx, h.vmURL, "/health")
+
+	overall := "healthy"
+	for _, key := range []string{"database", "redis", "docker", "ai_service"} {
+		if checks[key] != "connected" {
+			overall = "degraded"
+			break
+		}
+	}
+
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"status":    overall,
+		"checks":    checks,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func checkHTTPHealth(ctx context.Context, baseURL, path string) string {
+	if baseURL == "" {
+		return "not_configured"
+	}
+	target := baseURL
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		target = "http://" + target
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target+path, nil)
+	if err != nil {
+		return "invalid_url"
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "unreachable"
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return "connected"
+	}
+	return "unhealthy"
+}
+
 // checkDocker tests docker daemon
 func (h *HealthHandler) checkDocker(ctx context.Context) string {
-	if h.dockerHost != "" {
+	if h.dockerHost != "" && !strings.HasPrefix(h.dockerHost, "unix://") {
+		pingBase := strings.Replace(strings.TrimRight(h.dockerHost, "/"), "tcp://", "http://", 1)
+		if !strings.HasPrefix(pingBase, "http://") && !strings.HasPrefix(pingBase, "https://") {
+			pingBase = "http://" + pingBase
+		}
 		client := &http.Client{Timeout: 2 * time.Second}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.dockerHost+"/_ping", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pingBase+"/_ping", nil)
 		if err != nil {
 			return "error: " + err.Error()
 		}

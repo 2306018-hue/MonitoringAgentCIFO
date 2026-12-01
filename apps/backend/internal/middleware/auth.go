@@ -49,16 +49,13 @@ func RequireAuth(authService *service.AuthService) echo.MiddlewareFunc {
 				return writeProblem(c, http.StatusUnauthorized, "Unauthorized", fmt.Sprintf("Invalid token: %v", err))
 			}
 
-			// sync user in postgres
+			// sync user in postgres (fail-closed if identity store fails)
 			user, err := authService.SyncUser(ctx, claims)
 			if err != nil {
-				// fallback to claims if sync errors
-				c.Set("claims", claims)
-				c.Set("user_id", claims.Subject)
-				c.Set("user_email", claims.Email)
-				c.Set("user_role", authService.ExtractRole(claims))
-				c.Set("token", tokenString)
-				return next(c)
+				return writeProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "Failed to verify user identity")
+			}
+			if !user.IsActive {
+				return writeProblem(c, http.StatusForbidden, "Forbidden", "User account is deactivated")
 			}
 
 			c.Set("claims", claims)
@@ -68,23 +65,6 @@ func RequireAuth(authService *service.AuthService) echo.MiddlewareFunc {
 			c.Set("user_role", user.Role)
 			c.Set("token", tokenString)
 
-			return next(c)
-		}
-	}
-}
-
-// AuthStub stub authentication middleware
-func AuthStub() echo.MiddlewareFunc {
-	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
-			authHeader := c.Request().Header.Get(echo.HeaderAuthorization)
-			if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
-				token := strings.TrimPrefix(authHeader, "Bearer ")
-				c.Set("user_id", "00000000-0000-0000-0000-000000000001")
-				c.Set("role", "admin")
-				c.Set("user_role", "admin")
-				c.Set("token", token)
-			}
 			return next(c)
 		}
 	}

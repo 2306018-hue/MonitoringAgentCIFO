@@ -142,3 +142,31 @@ func TestIncidentHandler_AcknowledgeIncident(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	mockSvc.AssertExpectations(t)
 }
+
+func TestIncidentHandler_HandleAlertmanagerWebhook_EnforcesSecret(t *testing.T) {
+	e := echo.New()
+	mockSvc := new(mockIncidentService)
+	h := NewIncidentHandler(mockSvc)
+	h.SetWebhookSecret("super-secret-token")
+
+	// Rejected without secret
+	reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/alertmanager", bytes.NewReader([]byte(`{"alerts":[]}`)))
+	reqNoAuth.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recNoAuth := httptest.NewRecorder()
+	cNoAuth := e.NewContext(reqNoAuth, recNoAuth)
+
+	assert.NoError(t, h.HandleAlertmanagerWebhook(cNoAuth))
+	assert.Equal(t, http.StatusUnauthorized, recNoAuth.Code)
+
+	// Allowed with matching header
+	mockSvc.On("ProcessAlertmanagerWebhook", mock.Anything, mock.Anything).Return(nil)
+	reqAuth := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/alertmanager", bytes.NewReader([]byte(`{"alerts":[]}`)))
+	reqAuth.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	reqAuth.Header.Set("X-Webhook-Secret", "super-secret-token")
+	recAuth := httptest.NewRecorder()
+	cAuth := e.NewContext(reqAuth, recAuth)
+
+	assert.NoError(t, h.HandleAlertmanagerWebhook(cAuth))
+	assert.Equal(t, http.StatusOK, recAuth.Code)
+	mockSvc.AssertExpectations(t)
+}

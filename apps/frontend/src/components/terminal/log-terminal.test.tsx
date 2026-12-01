@@ -48,4 +48,22 @@ describe("LogTerminal", () => {
 
     expect(screen.getByText("Waiting for stream output...")).toBeDefined();
   });
+
+  it("updates logs when initialLogs prop changes without websocket topic", () => {
+    const { rerender } = render(<LogTerminal initialLogs={["line 1"]} />);
+    expect(screen.getByText(/line 1/)).toBeDefined();
+
+    rerender(<LogTerminal initialLogs={["line 1", "line 2 refreshed"]} />);
+    expect(screen.getByText(/line 2 refreshed/)).toBeDefined();
+  });
+
+  it("handles regex special characters in search filter without crashing", () => {
+    render(<LogTerminal initialLogs={sampleLogs} />);
+
+    const searchInput = screen.getByPlaceholderText("Search logs...");
+    fireEvent.change(searchInput, { target: { value: "[ERROR]" } });
+
+    expect(screen.getByText("[ERROR]")).toBeDefined();
+    expect(screen.queryByText(/Server started on port 8080/)).toBeNull();
+  });
 });

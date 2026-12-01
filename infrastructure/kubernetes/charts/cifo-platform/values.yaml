@@ -16,7 +16,7 @@ frontend:
     tag: "1.0.0"
   service:
     type: ClusterIP
-    port: 3000
+    port: 3001
   resources:
     limits:
       cpu: 500m
@@ -27,13 +27,13 @@ frontend:
   livenessProbe:
     httpGet:
       path: /
-      port: 3000
+      port: 3001
     initialDelaySeconds: 15
     periodSeconds: 10
   readinessProbe:
     httpGet:
       path: /
-      port: 3000
+      port: 3001
     initialDelaySeconds: 10
     periodSeconds: 5
   autoscaling:
@@ -46,8 +46,9 @@ frontend:
     minAvailable: 1
   env:
     NODE_ENV: production
-    NEXT_PUBLIC_BACKEND_URL: http://cifo-backend:8080
-    NEXT_PUBLIC_WS_URL: ws://cifo-backend:8080/ws
+    PORT: "3001"
+    NEXT_PUBLIC_BACKEND_URL: https://cifo.internal
+    NEXT_PUBLIC_WS_URL: wss://cifo.internal/ws
 
 # -----------------------------------------------------------------------------
 # Backend Core Service (Golang Echo/DDD Modular Monolith)
@@ -93,20 +94,23 @@ backend:
     enabled: true
     minAvailable: 1
   env:
-    SERVER_PORT: "8080"
-    ENVIRONMENT: "production"
+    PORT: "8080"
+    APP_ENV: "production"
     LOG_LEVEL: "INFO"
     DB_HOST: "cifo-postgres"
     DB_PORT: "5432"
     DB_NAME: "cifo_db"
     DB_USER: "cifo_admin"
     REDIS_ADDR: "cifo-redis:6379"
-    AI_SERVICE_ADDR: "cifo-ai-service:50051"
+    VICTORIAMETRICS_URL: "http://cifo-victoriametrics:8428"
+    KEYCLOAK_URL: "http://cifo-keycloak:8080"
+    ARGOCD_URL: "https://argocd-server.argocd.svc.cluster.local"
+    ALLOWED_ORIGINS: "https://cifo.internal"
     VAULT_ADDR: "http://cifo-vault:8200"
     VAULT_ENABLED: "true"
 
 # -----------------------------------------------------------------------------
-# AI Service (Python FastAPI & gRPC Agent)
+# AI Service (Python FastAPI Agent)
 # -----------------------------------------------------------------------------
 aiService:
   enabled: true
@@ -118,7 +122,6 @@ aiService:
   service:
     type: ClusterIP
     httpPort: 8000
-    grpcPort: 50051
   serviceAccount:
     create: true
     name: cifo-ai-agent-sa
@@ -137,7 +140,7 @@ aiService:
     periodSeconds: 15
   readinessProbe:
     httpGet:
-      path: /healthz
+      path: /readyz
       port: 8000
     initialDelaySeconds: 10
     periodSeconds: 10
@@ -148,7 +151,6 @@ aiService:
     targetCPUUtilizationPercentage: 75
   env:
     HTTP_PORT: "8000"
-    GRPC_PORT: "50051"
     ENVIRONMENT: "production"
     PRIMARY_MODEL: "gemini"
     FALLBACK_MODEL: "openai"
@@ -172,6 +174,8 @@ data:
         memory: 512Mi
     database: cifo_db
     user: cifo_admin
+    createSecret: true
+    defaultPassword: "change_me_postgres"
     existingSecret: cifo-postgres-secret
   redis:
     enabled: true
@@ -186,6 +190,8 @@ data:
       requests:
         cpu: 100m
         memory: 128Mi
+    createSecret: true
+    defaultPassword: "change_me_redis"
     existingSecret: cifo-redis-secret
 
 # -----------------------------------------------------------------------------
@@ -211,7 +217,7 @@ ingress:
         - path: /
           pathType: Prefix
           service: frontend
-          port: 3000
+          port: 3001
   tls:
     - secretName: cifo-tls-secret
       hosts:

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { apiClient } from "./api";
+import { getWebSocketClient } from "./ws-client";
 
 export interface User {
   id: string;
@@ -16,6 +17,7 @@ interface AuthState {
   isLoading: boolean;
   error: string | null;
   login: (username: string, password: string) => Promise<boolean>;
+  setSSOToken: (token: string) => Promise<boolean>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
   initAuth: () => Promise<void>;
@@ -60,6 +62,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  setSSOToken: async (token: string) => {
+    if (!token) return false;
+    set({ isLoading: true, error: null });
+    localStorage.setItem("cifo_access_token", token);
+    set({ token });
+    await get().fetchMe();
+    const currentUser = get().user;
+    if (!currentUser) {
+      localStorage.removeItem("cifo_access_token");
+      set({ token: null, isLoading: false, error: "SSO token validation failed" });
+      return false;
+    }
+    set({ isLoading: false });
+    return true;
+  },
+
   fetchMe: async () => {
     try {
       const res = await apiClient.get("/api/v1/auth/me");
@@ -78,6 +96,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // ignore
     } finally {
       localStorage.removeItem("cifo_access_token");
+      getWebSocketClient().disconnect();
       set({ token: null, user: null, error: null });
     }
   },

@@ -2,19 +2,23 @@ openapi: 3.1.0
 info:
   title: CIFO Enterprise Monitoring & AIOps API
   version: 1.0.0
-  description: REST API specification for CIFO infrastructure monitoring platform.
+  description: REST and WebSocket API specification for the CIFO infrastructure monitoring and AIOps platform.
 servers:
   - url: http://localhost:8080
     description: Local development server
 
+security:
+  - BearerAuth: []
+
 paths:
   /healthz:
     get:
+      tags: [Health]
       summary: Liveness probe
-      description: Returns 200 OK if service process is running.
+      security: []
       responses:
         '200':
-          description: Service is healthy
+          description: Service is running
           content:
             application/json:
               schema:
@@ -22,34 +26,74 @@ paths:
 
   /readyz:
     get:
+      tags: [Health]
       summary: Readiness probe
-      description: Returns 200 if dependencies (Postgres, Redis, Docker, ArgoCD) are ready.
+      security: []
       responses:
         '200':
-          description: All dependencies ready
+          description: Core dependencies are ready
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadyResponse'
         '503':
-          description: Dependency unavailable
+          description: One or more dependencies are unavailable
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/ReadyResponse'
 
   /metrics:
     get:
+      tags: [Health]
       summary: Prometheus metrics endpoint
+      security: []
       responses:
         '200':
           description: Metrics in Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /ws:
+    get:
+      tags: [WebSocket]
+      summary: Multiplexed WebSocket telemetry & log stream
+      description: Upgrades connection to WebSocket using Bearer JWT or ?token= query parameter. Supports topics container_stats, k8s_pods, incident_events, audit_logs, and log streams.
+      responses:
+        '101':
+          description: Switching Protocols to WebSocket
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate user credentials
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Access token and user session info
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /api/v1/auth/me:
     get:
+      tags: [Auth]
       summary: Get current authenticated user
-      security:
-        - BearerAuth: []
       responses:
         '200':
           description: User profile
@@ -60,11 +104,602 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout and revoke current token
+      responses:
+        '200':
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/webhooks/alertmanager:
+    post:
+      tags: [Incidents]
+      summary: Receive Alertmanager webhook alerts
+      security:
+        - WebhookSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlertmanagerWebhookPayload'
+      responses:
+        '200':
+          description: Webhook processed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List platform users (Admin only)
+      responses:
+        '200':
+          description: User directory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Query system and AI audit logs (DevOps/Admin)
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLog'
+                  total:
+                    type: integer
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/docker/containers:
+    get:
+      tags: [Docker]
+      summary: List Docker containers
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [all, running, stopped, exited]
+            default: all
+      responses:
+        '200':
+          description: Container list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ContainerSummary'
+                  total:
+                    type: integer
+
+  /api/v1/docker/containers/{id}:
+    get:
+      tags: [Docker]
+      summary: Get container detail
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Container details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/docker/containers/{id}/stats:
+    get:
+      tags: [Docker]
+      summary: Get container resource stats
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Live container metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerStats'
+
+  /api/v1/docker/containers/{id}/logs:
+    get:
+      tags: [Docker]
+      summary: Get recent container logs
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+        - name: tail
+          in: query
+          schema:
+            type: integer
+            default: 200
+      responses:
+        '200':
+          description: Plain-text container log output
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/docker/containers/{id}/restart:
+    post:
+      tags: [Docker]
+      summary: Restart a container (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Container restarted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/docker/containers/{id}/stop:
+    post:
+      tags: [Docker]
+      summary: Stop a container (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Container stopped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/docker/images:
+    get:
+      tags: [Docker]
+      summary: List Docker images
+      responses:
+        '200':
+          description: Image list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DockerImageInfo'
+                  total:
+                    type: integer
+
+  /api/v1/docker/volumes:
+    get:
+      tags: [Docker]
+      summary: List Docker volumes
+      responses:
+        '200':
+          description: Volume list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DockerVolumeInfo'
+                  total:
+                    type: integer
+
+  /api/v1/docker/networks:
+    get:
+      tags: [Docker]
+      summary: List Docker networks
+      responses:
+        '200':
+          description: Network list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DockerNetworkInfo'
+                  total:
+                    type: integer
+
+  /api/v1/docker/system:
+    get:
+      tags: [Docker]
+      summary: Get Docker daemon system info
+      responses:
+        '200':
+          description: Daemon system info
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DockerSystemInfo'
+
+  /api/v1/kubernetes/pods:
+    get:
+      tags: [Kubernetes]
+      summary: List Kubernetes pods
+      parameters:
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pod list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PodSummary'
+                  total:
+                    type: integer
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/kubernetes/pods/{namespace}/{name}:
+    get:
+      tags: [Kubernetes]
+      summary: Get pod detail
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+      responses:
+        '200':
+          description: Pod detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PodDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/kubernetes/pods/{namespace}/{name}/logs:
+    get:
+      tags: [Kubernetes]
+      summary: Get pod container logs
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+        - name: container
+          in: query
+          schema:
+            type: string
+        - name: tail
+          in: query
+          schema:
+            type: integer
+            default: 200
+      responses:
+        '200':
+          description: Plain-text pod logs
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/v1/kubernetes/deployments:
+    get:
+      tags: [Kubernetes]
+      summary: List Kubernetes deployments
+      parameters:
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Deployment list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DeploymentSummary'
+                  total:
+                    type: integer
+
+  /api/v1/kubernetes/deployments/{namespace}/{name}:
+    get:
+      tags: [Kubernetes]
+      summary: Get deployment detail
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+      responses:
+        '200':
+          description: Deployment detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeploymentDetail'
+
+  /api/v1/kubernetes/deployments/{namespace}/{name}/restart:
+    post:
+      tags: [Kubernetes]
+      summary: Rollout restart a deployment (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+      responses:
+        '200':
+          description: Deployment restart triggered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/kubernetes/deployments/{namespace}/{name}/scale:
+    post:
+      tags: [Kubernetes]
+      summary: Scale deployment replicas (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScaleDeploymentRequest'
+      responses:
+        '200':
+          description: Deployment scaled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [Kubernetes]
+      summary: Scale deployment replicas (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/NamespaceParam'
+        - $ref: '#/components/parameters/NameParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScaleDeploymentRequest'
+      responses:
+        '200':
+          description: Deployment scaled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+
+  /api/v1/kubernetes/nodes:
+    get:
+      tags: [Kubernetes]
+      summary: List cluster nodes
+      responses:
+        '200':
+          description: Node list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/NodeSummary'
+                  total:
+                    type: integer
+
+  /api/v1/kubernetes/services:
+    get:
+      tags: [Kubernetes]
+      summary: List Kubernetes services
+      parameters:
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Service list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ServiceSummary'
+                  total:
+                    type: integer
+
+  /api/v1/kubernetes/overview:
+    get:
+      tags: [Kubernetes]
+      summary: Get cluster overview counts
+      responses:
+        '200':
+          description: Cluster overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/K8sClusterOverview'
+
+  /api/v1/argocd/applications:
+    get:
+      tags: [ArgoCD]
+      summary: List ArgoCD applications
+      parameters:
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Application list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ArgoApplicationSummary'
+                  total:
+                    type: integer
+
+  /api/v1/argocd/applications/{name}:
+    get:
+      tags: [ArgoCD]
+      summary: Get ArgoCD application detail
+      parameters:
+        - $ref: '#/components/parameters/NameParam'
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Application detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArgoApplicationDetail'
+
+  /api/v1/argocd/applications/{name}/history:
+    get:
+      tags: [ArgoCD]
+      summary: Get ArgoCD deployment revision history
+      parameters:
+        - $ref: '#/components/parameters/NameParam'
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Revision history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ArgoDeploymentRevision'
+
+  /api/v1/argocd/applications/{name}/sync:
+    post:
+      tags: [ArgoCD]
+      summary: Trigger ArgoCD application sync (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/NameParam'
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArgoSyncRequest'
+      responses:
+        '200':
+          description: Sync initiated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/argocd/overview:
+    get:
+      tags: [ArgoCD]
+      summary: Get ArgoCD sync/health overview
+      responses:
+        '200':
+          description: Overview metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /api/v1/monitoring/health:
+    get:
+      tags: [Monitoring]
+      summary: Get detailed subsystem health checks
+      responses:
+        '200':
+          description: Subsystem connectivity status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+
   /api/v1/monitoring/stats:
     get:
-      summary: Get aggregate dashboard stats
-      security:
-        - BearerAuth: []
+      tags: [Monitoring]
+      summary: Get aggregate dashboard KPI statistics
       responses:
         '200':
           description: Dashboard statistics
@@ -73,42 +708,459 @@ paths:
               schema:
                 $ref: '#/components/schemas/DashboardStats'
 
-  /api/v1/docker/containers:
+  /api/v1/monitoring/metrics/cpu:
     get:
-      summary: List Docker containers
-      security:
-        - BearerAuth: []
+      tags: [Monitoring]
+      summary: Get CPU and RAM utilization time series
+      parameters:
+        - $ref: '#/components/parameters/TimeRangeParam'
+      responses:
+        '200':
+          description: CPU/RAM time series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeSeriesResponse'
+
+  /api/v1/monitoring/metrics/memory:
+    get:
+      tags: [Monitoring]
+      summary: Get memory utilization time series
+      parameters:
+        - $ref: '#/components/parameters/TimeRangeParam'
+      responses:
+        '200':
+          description: Memory time series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeSeriesResponse'
+
+  /api/v1/monitoring/metrics/network:
+    get:
+      tags: [Monitoring]
+      summary: Get network I/O throughput time series
+      parameters:
+        - $ref: '#/components/parameters/TimeRangeParam'
+      responses:
+        '200':
+          description: Network I/O time series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeSeriesResponse'
+
+  /api/v1/incidents:
+    get:
+      tags: [Incidents]
+      summary: List incidents with filtering and pagination
       parameters:
         - name: status
           in: query
           schema:
             type: string
-            enum: [all, running, stopped]
-            default: all
+        - name: severity
+          in: query
+          schema:
+            type: string
+        - name: source
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
       responses:
         '200':
-          description: Container list
+          description: Paginated incident list
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Container'
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IncidentSummary'
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  limit:
+                    type: integer
 
-  /api/v1/incidents:
+  /api/v1/incidents/stats:
     get:
-      summary: List incidents
-      security:
-        - BearerAuth: []
+      tags: [Incidents]
+      summary: Get aggregated incident counts
       responses:
         '200':
-          description: Incidents list
+          description: Incident statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentStats'
+
+  /api/v1/incidents/{id}:
+    get:
+      tags: [Incidents]
+      summary: Get incident detail including RCA and notifications
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Incident detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/incidents/{id}/acknowledge:
+    post:
+      tags: [Incidents]
+      summary: Acknowledge an incident (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Incident acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentSummary'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/incidents/{id}/resolve:
+    post:
+      tags: [Incidents]
+      summary: Resolve an incident (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Incident resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentSummary'
+
+  /api/v1/incidents/{id}/close:
+    post:
+      tags: [Incidents]
+      summary: Close an incident (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Incident closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentSummary'
+
+  /api/v1/incidents/{id}/rca:
+    post:
+      tags: [Incidents, AI]
+      summary: Generate AI Root Cause Analysis for an incident (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Structured RCA result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RCAResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/ai/models:
+    get:
+      tags: [AI]
+      summary: List configured AI models and provider availability
+      responses:
+        '200':
+          description: Model registry and health status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /api/v1/ai/chat:
+    post:
+      tags: [AI]
+      summary: Send a message to the DevOps AI Agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AIChatRequest'
+      responses:
+        '200':
+          description: Assistant response and optional pending tool calls
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIChatResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/ai/sessions:
+    get:
+      tags: [AI]
+      summary: List user AI chat sessions
+      responses:
+        '200':
+          description: Sessions list
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Incident'
+                  $ref: '#/components/schemas/AISession'
+    post:
+      tags: [AI]
+      summary: Create a new AI chat session
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '201':
+          description: Session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AISession'
+
+  /api/v1/ai/sessions/{id}/messages:
+    get:
+      tags: [AI]
+      summary: Get messages in a session
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Ordered session messages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AIMessage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ai/sessions/{id}:
+    delete:
+      tags: [AI]
+      summary: Delete an AI session owned by the current user
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '204':
+          description: Session deleted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ai/tools/{id}/approve:
+    post:
+      tags: [AI]
+      summary: Approve and execute a pending write tool call (DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Tool execution outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [executed, failed]
+                  result:
+                    type: string
+                  approval_id:
+                    type: string
+                    format: uuid
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ai/tools/{id}/reject:
+    post:
+      tags: [AI]
+      summary: Reject a pending tool call (owner DevOps/Admin)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Tool rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [rejected]
+                  approval_id:
+                    type: string
+                    format: uuid
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ai/usage:
+    get:
+      tags: [AI]
+      summary: Get AI token consumption and cost statistics
+      responses:
+        '200':
+          description: AI usage summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIUsageStats'
+
+  /api/v1/settings:
+    get:
+      tags: [Settings]
+      summary: Get combined system and notification settings (Admin only)
+      responses:
+        '200':
+          description: Platform configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CombinedSettings'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [Settings]
+      summary: Update system and notification settings (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSettingsRequest'
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CombinedSettings'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/settings/notifications/test:
+    post:
+      tags: [Settings]
+      summary: Send a test Telegram notification (Admin only)
+      responses:
+        '200':
+          description: Test notification sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusMessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /api/v1/settings/users:
+    get:
+      tags: [Settings]
+      summary: List users for RBAC administration (Admin only)
+      responses:
+        '200':
+          description: User list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+
+  /api/v1/settings/users/{id}/role:
+    put:
+      tags: [Settings]
+      summary: Update user role (Admin only)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [admin, devops, viewer]
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+  /api/v1/settings/users/{id}/deactivate:
+    post:
+      tags: [Settings]
+      summary: Deactivate a user account (Admin only)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Deactivated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+  /api/v1/settings/users/{id}/reactivate:
+    post:
+      tags: [Settings]
+      summary: Reactivate a user account (Admin only)
+      parameters:
+        - $ref: '#/components/parameters/IDParam'
+      responses:
+        '200':
+          description: Reactivated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
 
 components:
   securitySchemes:
@@ -116,27 +1168,103 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    WebhookSecret:
+      type: apiKey
+      in: header
+      name: X-Webhook-Secret
+
+  parameters:
+    IDParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    NamespaceParam:
+      name: namespace
+      in: path
+      required: true
+      schema:
+        type: string
+    NameParam:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    TimeRangeParam:
+      name: range
+      in: query
+      schema:
+        type: string
+        enum: [15m, 1h, 6h, 24h, 7d]
+        default: 1h
 
   responses:
+    BadRequest:
+      description: Invalid request payload or parameters
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
     Unauthorized:
-      description: Unauthorized request
+      description: Missing or invalid authentication token
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/ErrorResponse'
+            $ref: '#/components/schemas/ProblemDetail'
     Forbidden:
-      description: Forbidden operation
+      description: Insufficient permissions for operation
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/ErrorResponse'
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    BadGateway:
+      description: Upstream integration failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ServiceUnavailable:
+      description: Dependent subsystem is unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
 
   schemas:
+    ProblemDetail:
+      type: object
+      required: [title, status, detail]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+
+    StatusMessageResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        message:
+          type: string
+
     HealthResponse:
       type: object
-      required:
-        - status
-        - timestamp
+      required: [status, timestamp]
       properties:
         status:
           type: string
@@ -147,52 +1275,45 @@ components:
 
     ReadyResponse:
       type: object
-      required:
-        - status
-        - checks
+      required: [status, checks]
       properties:
         status:
           type: string
           example: ready
         checks:
           type: object
-          properties:
-            database:
-              type: string
-              example: ok
-            redis:
-              type: string
-              example: ok
-            docker:
-              type: string
-              example: ok
-            argocd:
-              type: string
-              example: ok
+          additionalProperties:
+            type: string
+        timestamp:
+          type: string
+          format: date-time
 
-    ErrorResponse:
+    LoginRequest:
       type: object
-      required:
-        - code
-        - message
+      required: [username, password]
       properties:
-        code:
+        username:
           type: string
-          example: AUTH_UNAUTHORIZED
-        message:
+        password:
           type: string
-          example: Invalid or missing authorization token
-        trace_id:
+          format: password
+
+    LoginResponse:
+      type: object
+      properties:
+        access_token:
           type: string
-          example: 4bf92f3577b34da6a3ce929d0e0e4736
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+        user:
+          $ref: '#/components/schemas/User'
 
     User:
       type: object
-      required:
-        - id
-        - email
-        - name
-        - role
+      required: [id, email, name, role, is_active]
       properties:
         id:
           type: string
@@ -205,13 +1326,70 @@ components:
         role:
           type: string
           enum: [admin, devops, viewer]
+        keycloak_id:
+          type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    UserListResponse:
+      type: object
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        total:
+          type: integer
+
+    AuditLog:
+      type: object
+      required: [id, timestamp, actor_type, actor_id, action, resource_type, result]
+      properties:
+        id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+        actor_type:
+          type: string
+          enum: [user, system, agent]
+        actor_id:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+        ip_address:
+          type: string
+          nullable: true
+        user_agent:
+          type: string
+          nullable: true
+        result:
+          type: string
+          enum: [success, failure]
 
     DashboardStats:
       type: object
       required:
         - total_containers
         - total_replicas
-        - ram_usage_percent
+        - overall_ram_percent
+        - used_ram_bytes
+        - total_ram_bytes
         - containers_on
         - containers_off
         - active_incidents
@@ -220,8 +1398,12 @@ components:
           type: integer
         total_replicas:
           type: integer
-        ram_usage_percent:
+        overall_ram_percent:
           type: number
+        used_ram_bytes:
+          type: integer
+        total_ram_bytes:
+          type: integer
         containers_on:
           type: integer
         containers_off:
@@ -229,14 +1411,72 @@ components:
         active_incidents:
           type: integer
 
-    Container:
+    TimeSeriesPoint:
       type: object
-      required:
-        - id
-        - name
-        - image
-        - status
-        - state
+      required: [timestamp, value]
+      properties:
+        timestamp:
+          type: string
+        value:
+          type: number
+        secondary:
+          type: number
+
+    TimeSeriesResponse:
+      type: object
+      properties:
+        range:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeSeriesPoint'
+
+    PortMapping:
+      type: object
+      properties:
+        ip:
+          type: string
+        private_port:
+          type: integer
+        public_port:
+          type: integer
+        type:
+          type: string
+
+    ContainerSummary:
+      type: object
+      required: [id, names, image, state, status]
+      properties:
+        id:
+          type: string
+        names:
+          type: array
+          items:
+            type: string
+        image:
+          type: string
+        image_id:
+          type: string
+        command:
+          type: string
+        created:
+          type: integer
+        state:
+          type: string
+        status:
+          type: string
+        ports:
+          type: array
+          items:
+            $ref: '#/components/schemas/PortMapping'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    ContainerDetail:
+      type: object
       properties:
         id:
           type: string
@@ -244,25 +1484,368 @@ components:
           type: string
         image:
           type: string
-        status:
+        created:
           type: string
-        state:
+        restart_count:
+          type: integer
+        platform:
           type: string
-        cpu_percent:
+        ip_address:
+          type: string
+        gateway:
+          type: string
+        mac_address:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    ContainerStats:
+      type: object
+      properties:
+        container_id:
+          type: string
+        container_name:
+          type: string
+        cpu_percentage:
           type: number
         memory_usage_bytes:
           type: integer
-        uptime_seconds:
+        memory_limit_bytes:
+          type: integer
+        memory_percentage:
+          type: number
+        network_rx_bytes:
+          type: integer
+        network_tx_bytes:
+          type: integer
+        block_read_bytes:
+          type: integer
+        block_write_bytes:
+          type: integer
+        pids_current:
           type: integer
 
-    Incident:
+    DockerImageInfo:
       type: object
-      required:
-        - id
-        - title
-        - severity
-        - status
-        - created_at
+      properties:
+        id:
+          type: string
+        repo_tags:
+          type: array
+          items:
+            type: string
+        size:
+          type: integer
+        created:
+          type: integer
+
+    DockerVolumeInfo:
+      type: object
+      properties:
+        name:
+          type: string
+        driver:
+          type: string
+        scope:
+          type: string
+        mountpoint:
+          type: string
+        created_at:
+          type: string
+
+    DockerNetworkInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        driver:
+          type: string
+        scope:
+          type: string
+        internal:
+          type: boolean
+        subnet:
+          type: string
+        gateway:
+          type: string
+
+    DockerSystemInfo:
+      type: object
+      properties:
+        containers_total:
+          type: integer
+        containers_running:
+          type: integer
+        containers_paused:
+          type: integer
+        containers_stopped:
+          type: integer
+        images_total:
+          type: integer
+        ncpu:
+          type: integer
+        total_memory:
+          type: integer
+        docker_version:
+          type: string
+        kernel_version:
+          type: string
+        operating_system:
+          type: string
+        os_type:
+          type: string
+        architecture:
+          type: string
+
+    PodSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        status:
+          type: string
+        phase:
+          type: string
+        restarts:
+          type: integer
+        node:
+          type: string
+        ip:
+          type: string
+        age:
+          type: string
+        created_at:
+          type: integer
+
+    PodDetail:
+      allOf:
+        - $ref: '#/components/schemas/PodSummary'
+        - type: object
+          properties:
+            qos_class:
+              type: string
+            containers:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  image:
+                    type: string
+                  ready:
+                    type: boolean
+                  restart_count:
+                    type: integer
+                  state:
+                    type: string
+
+    DeploymentSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        replicas:
+          type: integer
+        ready_replicas:
+          type: integer
+        available_replicas:
+          type: integer
+        updated_replicas:
+          type: integer
+        images:
+          type: array
+          items:
+            type: string
+        age:
+          type: string
+        created_at:
+          type: integer
+
+    DeploymentDetail:
+      allOf:
+        - $ref: '#/components/schemas/DeploymentSummary'
+        - type: object
+          properties:
+            strategy:
+              type: string
+            selector:
+              type: object
+              additionalProperties:
+                type: string
+
+    ScaleDeploymentRequest:
+      type: object
+      required: [replicas]
+      properties:
+        replicas:
+          type: integer
+          minimum: 0
+          maximum: 100
+
+    NodeSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        status:
+          type: string
+        roles:
+          type: string
+        version:
+          type: string
+        internal_ip:
+          type: string
+        cpu_capacity:
+          type: string
+        memory_capacity_bytes:
+          type: integer
+        pod_count:
+          type: integer
+
+    ServiceSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        type:
+          type: string
+        cluster_ip:
+          type: string
+        external_ip:
+          type: string
+        age:
+          type: string
+
+    K8sClusterOverview:
+      type: object
+      properties:
+        total_nodes:
+          type: integer
+        ready_nodes:
+          type: integer
+        total_pods:
+          type: integer
+        running_pods:
+          type: integer
+        total_deployments:
+          type: integer
+        ready_deployments:
+          type: integer
+        total_services:
+          type: integer
+
+    ArgoApplicationSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        project:
+          type: string
+        repo_url:
+          type: string
+        path:
+          type: string
+        target_revision:
+          type: string
+        destination_namespace:
+          type: string
+        sync_status:
+          type: string
+        health_status:
+          type: string
+        sync_message:
+          type: string
+        health_message:
+          type: string
+
+    ArgoDeploymentRevision:
+      type: object
+      properties:
+        id:
+          type: integer
+        revision:
+          type: string
+        source:
+          type: string
+        deployed_at:
+          type: string
+
+    ArgoApplicationDetail:
+      allOf:
+        - $ref: '#/components/schemas/ArgoApplicationSummary'
+        - type: object
+          properties:
+            automated_sync:
+              type: boolean
+            prune:
+              type: boolean
+            self_heal:
+              type: boolean
+            history:
+              type: array
+              items:
+                $ref: '#/components/schemas/ArgoDeploymentRevision'
+
+    ArgoSyncRequest:
+      type: object
+      properties:
+        prune:
+          type: boolean
+          default: false
+        dry_run:
+          type: boolean
+          default: false
+
+    AlertmanagerWebhookPayload:
+      type: object
+      properties:
+        version:
+          type: string
+        groupKey:
+          type: string
+        status:
+          type: string
+          enum: [firing, resolved]
+        receiver:
+          type: string
+        alerts:
+          type: array
+          items:
+            type: object
+            properties:
+              status:
+                type: string
+              labels:
+                type: object
+                additionalProperties:
+                  type: string
+              annotations:
+                type: object
+                additionalProperties:
+                  type: string
+              startsAt:
+                type: string
+                format: date-time
+              endsAt:
+                type: string
+                format: date-time
+              fingerprint:
+                type: string
+
+    IncidentSummary:
+      type: object
+      required: [id, title, severity, status, source, created_at]
       properties:
         id:
           type: string
@@ -279,6 +1862,385 @@ components:
           enum: [open, acknowledged, investigating, resolved, closed]
         source:
           type: string
+        alert_name:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        namespace:
+          type: string
+        acknowledged_by:
+          type: string
+          nullable: true
+        acknowledged_by_name:
+          type: string
+          nullable: true
+        acknowledged_at:
+          type: string
+          format: date-time
+          nullable: true
+        resolved_by:
+          type: string
+          nullable: true
+        resolved_by_name:
+          type: string
+          nullable: true
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        closed_by:
+          type: string
+          nullable: true
+        closed_by_name:
+          type: string
+          nullable: true
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
         created_at:
           type: string
           format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    IncidentDetail:
+      allOf:
+        - $ref: '#/components/schemas/IncidentSummary'
+        - type: object
+          properties:
+            rca_summary:
+              type: string
+            notifications:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  channel:
+                    type: string
+                  recipient:
+                    type: string
+                  status:
+                    type: string
+                  created_at:
+                    type: string
+                    format: date-time
+
+    IncidentStats:
+      type: object
+      properties:
+        total:
+          type: integer
+        open:
+          type: integer
+        acknowledged:
+          type: integer
+        investigating:
+          type: integer
+        resolved:
+          type: integer
+        closed:
+          type: integer
+        critical_count:
+          type: integer
+
+    AISession:
+      type: object
+      required: [id, user_id, title, status, created_at, last_activity_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        status:
+          type: string
+        model_preference:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        last_activity_at:
+          type: string
+          format: date-time
+
+    CreateSessionRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        provider:
+          type: string
+        model:
+          type: string
+          nullable: true
+
+    AIMessage:
+      type: object
+      required: [id, session_id, role, content, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant, system, tool]
+        content:
+          type: string
+        model_used:
+          type: string
+          nullable: true
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    AIToolCall:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        requires_approval:
+          type: boolean
+        required_role:
+          type: string
+        approval_id:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+        result:
+          type: string
+
+    AIChatRequest:
+      type: object
+      required: [message]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        message:
+          type: string
+        provider:
+          type: string
+        model_preference:
+          type: string
+        model:
+          type: string
+
+    AIChatResponse:
+      type: object
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+        content:
+          type: string
+        reply:
+          type: string
+        provider:
+          type: string
+        model:
+          type: string
+        model_used:
+          type: string
+        provider_name:
+          type: string
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        estimated_cost_usd:
+          type: number
+        cost_usd:
+          type: number
+        latency_ms:
+          type: integer
+        tool_calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/AIToolCall'
+        security_flag:
+          type: string
+          nullable: true
+
+    AIUsageStats:
+      type: object
+      properties:
+        total_tokens:
+          type: integer
+        total_cost_usd:
+          type: number
+        request_count:
+          type: integer
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_calls:
+          type: integer
+        total_sessions:
+          type: integer
+        total_messages:
+          type: integer
+        active_model:
+          type: string
+        provider_breakdown:
+          type: object
+          additionalProperties:
+            type: integer
+        model_breakdown:
+          type: object
+          additionalProperties:
+            type: integer
+
+    RCAResponse:
+      type: object
+      properties:
+        incident_id:
+          type: string
+          format: uuid
+        rca_summary:
+          type: string
+        root_cause:
+          type: string
+        impact_analysis:
+          type: string
+        recommended_actions:
+          type: array
+          items:
+            type: string
+        prevention_steps:
+          type: array
+          items:
+            type: string
+        confidence_score:
+          type: number
+        generated_at:
+          type: string
+        model_used:
+          type: string
+        provider_name:
+          type: string
+        estimated_cost_usd:
+          type: number
+
+    SystemSettings:
+      type: object
+      properties:
+        id:
+          type: string
+        app_name:
+          type: string
+        default_theme:
+          type: string
+        language:
+          type: string
+        timezone:
+          type: string
+        retention_days:
+          type: integer
+        refresh_interval:
+          type: integer
+        ai_auto_remediation:
+          type: boolean
+        ai_analysis_threshold:
+          type: number
+        ai_default_model:
+          type: string
+        ai_default_provider:
+          type: string
+        ai_monthly_budget_usd:
+          type: number
+        ai_max_tokens_per_request:
+          type: integer
+        ai_model_preference_order:
+          type: array
+          items:
+            type: string
+        session_timeout_minutes:
+          type: integer
+        max_login_attempts:
+          type: integer
+        require_mfa:
+          type: boolean
+        maintenance_mode:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+
+    NotificationSettings:
+      type: object
+      properties:
+        id:
+          type: string
+        telegram_bot_token_ref:
+          type: string
+        telegram_chat_id:
+          type: string
+        telegram_enabled:
+          type: boolean
+        inapp_enabled:
+          type: boolean
+        alert_batching_window_seconds:
+          type: integer
+        critical_alert:
+          type: boolean
+        warning_alert:
+          type: boolean
+        info_alert:
+          type: boolean
+        auto_resolve_alert:
+          type: boolean
+        quiet_hours_enabled:
+          type: boolean
+        quiet_hours_start:
+          type: string
+        quiet_hours_end:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    CombinedSettings:
+      type: object
+      properties:
+        system:
+          $ref: '#/components/schemas/SystemSettings'
+        notification:
+          $ref: '#/components/schemas/NotificationSettings'
+
+    UpdateSettingsRequest:
+      type: object
+      properties:
+        system:
+          $ref: '#/components/schemas/SystemSettings'
+        notification:
+          $ref: '#/components/schemas/NotificationSettings'

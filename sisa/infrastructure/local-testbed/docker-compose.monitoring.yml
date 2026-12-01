@@ -1,5 +1,8 @@
+# Standalone monitoring overlay (alertmanager & grafana are now included directly in docker-compose.yml).
+# Kept for compatibility when running with: docker compose -f docker-compose.monitoring.yml --profile standalone-monitoring up -d
 services:
   alertmanager:
+    profiles: ["standalone-monitoring"]
     image: prom/alertmanager:v0.27.0
     container_name: cifo-alertmanager
     restart: unless-stopped
@@ -11,10 +14,13 @@ services:
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
       - "--storage.path=/alertmanager"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - cifo-network
 
   grafana:
+    profiles: ["standalone-monitoring"]
     image: grafana/grafana:10.4.0
     container_name: cifo-grafana
     restart: unless-stopped

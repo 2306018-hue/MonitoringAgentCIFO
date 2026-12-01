@@ -7,6 +7,7 @@ import { Skeleton } from "../ui/skeleton";
 import { Badge } from "../ui/badge";
 import apiClient from "../../lib/api-client";
 import { useWebSocket } from "../../hooks/use-websocket";
+import { useAuth } from "../../hooks/use-auth";
 import { EventPayload, WSMessage } from "../../types/websocket";
 import { wsClient } from "../../lib/ws-client";
 
@@ -19,19 +20,25 @@ export interface LogEntry {
 
 interface AuditLogItem {
   id: string;
-  user_id: string;
-  username: string;
+  timestamp?: string;
+  created_at?: string;
+  actor_type?: string;
+  actor_id?: string;
+  username?: string;
   action: string;
-  resource: string;
-  ip_address: string;
-  status: string;
-  details?: string;
-  created_at: string;
+  resource_type?: string;
+  resource_id?: string;
+  resource?: string;
+  ip_address?: string;
+  result?: string;
+  status?: string;
+  details?: unknown;
 }
 
 
 
 export function SystemEventLogs({ isLoading = false }: { isLoading?: boolean }) {
+  const { isAdmin } = useAuth();
   const [autoScroll, setAutoScroll] = React.useState(true);
   const [liveEvents, setLiveEvents] = React.useState<LogEntry[]>([]);
   const logsContainerRef = React.useRef<HTMLDivElement>(null);
@@ -72,7 +79,7 @@ export function SystemEventLogs({ isLoading = false }: { isLoading?: boolean }) 
     };
   }, []);
 
-  // Fetch initial audit logs from backend database as baseline
+  // Fetch initial audit logs from backend database as baseline (admin only)
   const { data: auditLogs = [], isLoading: isAuditLoading } = useQuery<AuditLogItem[]>({
     queryKey: ["admin", "audit-logs"],
     queryFn: async () => {
@@ -83,28 +90,36 @@ export function SystemEventLogs({ isLoading = false }: { isLoading?: boolean }) 
         return [];
       }
     },
-    refetchInterval: isConnected ? false : 15000,
+    enabled: isAdmin,
+    refetchInterval: isConnected || !isAdmin ? false : 15000,
   });
 
   const formattedLogs: LogEntry[] = React.useMemo(() => {
     const base: LogEntry[] =
       auditLogs && auditLogs.length > 0
         ? auditLogs.map((log) => {
-            const date = new Date(log.created_at);
+            const rawTs = log.timestamp || log.created_at || "";
+            const date = new Date(rawTs);
             const time = isNaN(date.getTime())
-              ? "00:00:00"
+              ? "--:--:--"
               : date.toTimeString().split(" ")[0];
 
+            const outcome = (log.result || log.status || "success").toLowerCase();
             let tag: LogEntry["tag"] = "INFO";
-            if (log.status === "failed") tag = "CRITICAL";
+            if (outcome === "failure" || outcome === "failed") tag = "CRITICAL";
             else if (log.action.includes("STOP") || log.action.includes("DELETE")) tag = "WARN";
             else if (log.action.includes("AI_") || log.action.includes("AUTO_")) tag = "AI-OPS";
+
+            const actor = log.actor_id || log.username || log.actor_type || "system";
+            const resourceTarget =
+              log.resource ||
+              (log.resource_id ? `${log.resource_type || "resource"}:${log.resource_id}` : log.resource_type || "system");
 
             return {
               id: log.id,
               time,
               tag,
-              message: `${log.username || "system"} performed ${log.action} on ${log.resource} (${log.status})`,
+              message: `${actor} performed ${log.action} on ${resourceTarget} (${outcome})`,
             };
           })
         : [];

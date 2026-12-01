@@ -19,6 +19,10 @@ import {
 } from "lucide-react";
 import { useThemeStore } from "../../store/theme-store";
 import { useNotificationStore } from "../../store/notification-store";
+import {
+  useMonitoringStore,
+  MonitoringTimeRangeLabel,
+} from "../../store/monitoring-store";
 import { useAuth } from "../../hooks/use-auth";
 import { Modal } from "../ui/modal";
 import { Button } from "../ui/button";
@@ -31,10 +35,17 @@ export function Header() {
   const { theme, toggleTheme } = useThemeStore();
   const { notifications, unreadCount, markAllAsRead, clearAll, addNotification } =
     useNotificationStore();
-  const { user, logout } = useAuth();
+  const { user, logout, isDevOps } = useAuth();
+
+  const getUserInitials = () => {
+    if (!user?.name) return "??";
+    const parts = user.name.trim().split(" ");
+    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
 
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [timeRange, setTimeRange] = React.useState("Last 1 Hour");
+  const { timeRangeLabel: timeRange, setTimeRange } = useMonitoringStore();
   const [isTimeDropdownOpen, setIsTimeDropdownOpen] = React.useState(false);
   const [isNotifOpen, setIsNotifOpen] = React.useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
@@ -43,7 +54,7 @@ export function Header() {
     null
   );
 
-  const timeRanges = [
+  const timeRanges: MonitoringTimeRangeLabel[] = [
     "Last 15 Minutes",
     "Last 1 Hour",
     "Last 6 Hours",
@@ -60,12 +71,23 @@ export function Header() {
     setQuickFixRunning(fixName);
     try {
       if (fixName === "argocd") {
-        await argocdService.syncApplication("cifo-monitoring-agent", { prune: false });
-        addNotification({
-          title: "GitOps Sync Executed",
-          message: "ArgoCD synchronization initiated for cifo-monitoring-agent.",
-          severity: "info",
-        });
+        const appsRes = await argocdService.getApplications();
+        const apps = appsRes?.data || [];
+        if (apps.length === 0) {
+          addNotification({
+            title: "No ArgoCD Applications",
+            message: "No managed ArgoCD applications found in cluster to synchronize.",
+            severity: "warning",
+          });
+        } else {
+          const targetApp = apps.find((a) => a.sync_status !== "Synced") || apps[0];
+          await argocdService.syncApplication(targetApp.name, { prune: false, dry_run: false });
+          addNotification({
+            title: "GitOps Sync Executed",
+            message: `ArgoCD synchronization initiated for ${targetApp.name}.`,
+            severity: "info",
+          });
+        }
       } else if (fixName === "containers") {
         const exited = await dockerService.getContainers("exited");
         if (exited.data && exited.data.length > 0) {
@@ -83,30 +105,18 @@ export function Header() {
             severity: "info",
           });
         }
-      } else if (fixName === "redis") {
-        addNotification({
-          title: "Cache Maintenance",
-          message: "Redis transient session keys validated and refreshed.",
-          severity: "info",
-        });
       }
     } catch (err: any) {
+      const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
       addNotification({
         title: "Remediation Alert",
-        message: `Action encountered an issue: ${err.message || "Failed to complete remediation"}`,
+        message: `Action encountered an issue: ${detail || "Failed to complete remediation"}`,
         severity: "warning",
       });
     } finally {
       setQuickFixRunning(null);
       setIsQuickFixModalOpen(false);
     }
-  };
-
-  const getUserInitials = () => {
-    if (!user?.name) return "AD";
-    const parts = user.name.trim().split(" ");
-    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
   return (
@@ -163,14 +173,16 @@ export function Header() {
           )}
         </div>
 
-        {/* Quick Fix Button */}
-        <button
-          onClick={() => setIsQuickFixModalOpen(true)}
-          className="flex items-center gap-1.5 h-9 px-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-xs transition-all shadow-md shadow-cyan-500/20 active:scale-95 cursor-pointer"
-        >
-          <Wrench className="w-3.5 h-3.5" />
-          <span>+ Quick Fix</span>
-        </button>
+        {/* Quick Fix Button (DevOps / Admin only) */}
+        {isDevOps && (
+          <button
+            onClick={() => setIsQuickFixModalOpen(true)}
+            className="flex items-center gap-1.5 h-9 px-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-xs transition-all shadow-md shadow-cyan-500/20 active:scale-95 cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>+ Quick Fix</span>
+          </button>
+        )}
 
         {/* Theme Toggle Button */}
         <button
@@ -273,10 +285,10 @@ export function Header() {
             </div>
             <div className="hidden md:flex flex-col text-left leading-tight">
               <span className="text-xs font-bold text-[var(--text-primary)]">
-                {user?.name || "Administrator"}
+                {user?.name || "Loading..."}
               </span>
               <span className="text-[10px] font-mono text-cyan-400 uppercase tracking-wider">
-                {user?.role || "ADMIN"}
+                {user?.role || "GUEST"}
               </span>
             </div>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -286,10 +298,10 @@ export function Header() {
             <div className="absolute right-0 mt-2 w-56 rounded-xl bg-[var(--bg-card)] border border-[var(--border-default)] shadow-2xl py-2 z-50 text-xs">
               <div className="px-4 py-2 border-b border-[var(--border-subtle)]">
                 <div className="font-semibold text-[var(--text-primary)]">
-                  {user?.name || "CIFO Administrator"}
+                  {user?.name || "Unauthenticated User"}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  {user?.email || "admin@cifo.local"}
+                  {user?.email || "Not signed in"}
                 </div>
                 <div className="mt-1.5">
                   <Badge
@@ -302,7 +314,7 @@ export function Header() {
                     }
                     size="sm"
                   >
-                    Role: {user?.role || "admin"}
+                    Role: {user?.role || "viewer"}
                   </Badge>
                 </div>
               </div>
@@ -378,7 +390,7 @@ export function Header() {
                 Sync ArgoCD Application Drift
               </div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Reconcile cifo-monitoring-agent with desired Git repo state
+                Reconcile out-of-sync ArgoCD GitOps application with desired state
               </div>
             </div>
             <Button
@@ -388,25 +400,6 @@ export function Header() {
               onClick={() => handleRunQuickFix("argocd")}
             >
               Force Sync
-            </Button>
-          </div>
-
-          <div className="p-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-secondary)] flex items-center justify-between">
-            <div>
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Verify Redis Cache Integrity
-              </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                Validate and refresh transient session tokens
-              </div>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              isLoading={quickFixRunning === "redis"}
-              onClick={() => handleRunQuickFix("redis")}
-            >
-              Verify
             </Button>
           </div>
         </div>

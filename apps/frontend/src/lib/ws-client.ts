@@ -26,10 +26,16 @@ export class WebSocketClient {
       return;
     }
 
+    const token = localStorage.getItem("cifo_access_token");
+    if (!token) {
+      this.shouldReconnect = false;
+      this.setStatus("disconnected");
+      return;
+    }
+
     this.shouldReconnect = true;
     this.setStatus("connecting");
 
-    const token = localStorage.getItem("cifo_access_token") || "dev-token-admin";
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8080";
     const wsBaseUrl = apiUrl.replace(/^http/, "ws");
     const wsUrl = `${wsBaseUrl}/ws?token=${encodeURIComponent(token)}`;

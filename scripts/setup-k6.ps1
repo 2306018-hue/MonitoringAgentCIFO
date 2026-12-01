@@ -1,7 +1,8 @@
 # Setup K6 binary
 $ErrorActionPreference = 'Stop'
 
-$binDir = 'd:\agent v2\bin'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$binDir = Join-Path $projectRoot 'bin'
 $k6Exe = Join-Path $binDir 'k6.exe'
 
 if (Test-Path $k6Exe) {
@@ -15,14 +16,14 @@ if (-not (Test-Path $binDir)) {
 }
 
 $zipUrl = 'https://github.com/grafana/k6/releases/download/v0.56.0/k6-v0.56.0-windows-amd64.zip'
-$tmpZip = 'd:\agent v2\bin\k6.zip'
+$tmpZip = Join-Path $binDir 'k6.zip'
 
 Write-Host "Downloading k6 from $zipUrl..." -ForegroundColor Cyan
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -TimeoutSec 60
 
 Write-Host "Extracting k6.zip..." -ForegroundColor Cyan
-$extractDir = 'd:\agent v2\bin\k6_extracted'
+$extractDir = Join-Path $binDir 'k6_extracted'
 Expand-Archive -Path $tmpZip -DestinationPath $extractDir -Force
 
 $foundExe = Get-ChildItem -Path $extractDir -Filter 'k6.exe' -Recurse | Select-Object -First 1

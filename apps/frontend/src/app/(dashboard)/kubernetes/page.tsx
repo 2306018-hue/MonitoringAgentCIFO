@@ -41,12 +41,14 @@ import {
   DialogFooter,
 } from "../../../components/ui/modal";
 import { useNotificationStore } from "../../../store/notification-store";
+import { useAuth } from "../../../hooks/use-auth";
 
 type TabKey = "pods" | "deployments" | "nodes" | "services";
 
 export default function KubernetesDashboardPage() {
   const queryClient = useQueryClient();
   const addNotification = useNotificationStore((s) => s.addNotification);
+  const { isDevOps } = useAuth();
 
   // States
   const [activeTab, setActiveTab] = React.useState<TabKey>("pods");
@@ -114,6 +116,16 @@ export default function KubernetesDashboardPage() {
     queryKey: ["k8s", "services", selectedNamespace],
     queryFn: () => kubernetesService.getServices(selectedNamespace),
     refetchInterval: 15000,
+  });
+
+  // Query Pod Detail (containers list)
+  const { data: selectedPodDetail } = useQuery({
+    queryKey: ["k8s", "pod-detail", selectedPodForLogs?.namespace, selectedPodForLogs?.name],
+    queryFn: () =>
+      selectedPodForLogs
+        ? kubernetesService.getPod(selectedPodForLogs.namespace, selectedPodForLogs.name)
+        : null,
+    enabled: !!selectedPodForLogs,
   });
 
   // Query Pod Logs
@@ -292,7 +304,11 @@ export default function KubernetesDashboardPage() {
             <div className="text-2xl font-bold font-mono text-[var(--text-primary)] mt-0.5">
               {isOverviewLoading ? "--" : `${overview?.ready_nodes || 0} / ${overview?.total_nodes || 0}`}
             </div>
-            <span className="text-[10px] text-emerald-400 font-mono">100% Ready Status</span>
+            <span className="text-[10px] text-emerald-400 font-mono">
+              {overview?.total_nodes
+                ? `${Math.round((overview.ready_nodes / overview.total_nodes) * 100)}% Ready Status`
+                : "No Nodes Reported"}
+            </span>
           </div>
           <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
             <Server className="w-5 h-5" />
@@ -344,7 +360,17 @@ export default function KubernetesDashboardPage() {
         {/* Namespace Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-mono">
           <span className="text-[11px] text-[var(--text-muted)] mr-1">Namespace:</span>
-          {["all", "default", "argocd", "kube-system"].map((ns) => (
+          {Array.from(
+            new Set([
+              "all",
+              ...(podsData?.data?.map((p) => p.namespace) || []),
+              ...(deploymentsData?.data?.map((d) => d.namespace) || []),
+              ...(servicesData?.data?.map((s) => s.namespace) || []),
+              "default",
+              "argocd",
+              "kube-system",
+            ])
+          ).map((ns) => (
             <button
               key={ns}
               onClick={() => setSelectedNamespace(ns)}
@@ -442,7 +468,7 @@ export default function KubernetesDashboardPage() {
 
                     return (
                       <tr
-                        key={pod.name}
+                        key={`${pod.namespace}/${pod.name}`}
                         className="hover:bg-[var(--bg-secondary)]/40 transition-colors"
                       >
                         <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
@@ -533,7 +559,7 @@ export default function KubernetesDashboardPage() {
                     const isHealthy = d.ready_replicas === d.replicas && d.replicas > 0;
 
                     return (
-                      <tr key={d.name} className="hover:bg-[var(--bg-secondary)]/40 transition-colors">
+                      <tr key={`${d.namespace}/${d.name}`} className="hover:bg-[var(--bg-secondary)]/40 transition-colors">
                         <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
                           <div className="flex items-center gap-2">
                             <Layers className="w-3.5 h-3.5 text-pink-400 shrink-0" />
@@ -560,28 +586,32 @@ export default function KubernetesDashboardPage() {
                         </td>
                         <td className="py-3 px-4 text-[var(--text-muted)]">{d.age}</td>
                         <td className="py-3 px-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              onClick={() => {
-                                setScaleDeploymentModal(d);
-                                setTargetReplicas(d.replicas);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-default)] transition-colors cursor-pointer"
-                              title="Scale Replicas"
-                            >
-                              <Sliders className="w-3 h-3 text-cyan-400" />
-                              <span>Scale</span>
-                            </button>
+                          {isDevOps ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => {
+                                  setScaleDeploymentModal(d);
+                                  setTargetReplicas(d.replicas);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-default)] transition-colors cursor-pointer"
+                                title="Scale Replicas"
+                              >
+                                <Sliders className="w-3 h-3 text-cyan-400" />
+                                <span>Scale</span>
+                              </button>
 
-                            <button
-                              onClick={() => setRestartDeploymentModal(d)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border border-pink-500/30 transition-colors cursor-pointer"
-                              title="Rollout Restart"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                              <span>Restart</span>
-                            </button>
-                          </div>
+                              <button
+                                onClick={() => setRestartDeploymentModal(d)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border border-pink-500/30 transition-colors cursor-pointer"
+                                title="Rollout Restart"
+                              >
+                                <RotateCw className="w-3 h-3" />
+                                <span>Restart</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-[var(--text-muted)]">Read-Only</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -691,7 +721,7 @@ export default function KubernetesDashboardPage() {
                   </tr>
                 ) : (
                   services.map((svc) => (
-                    <tr key={svc.name} className="hover:bg-[var(--bg-secondary)]/40 transition-colors">
+                    <tr key={`${svc.namespace}/${svc.name}`} className="hover:bg-[var(--bg-secondary)]/40 transition-colors">
                       <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
                         <div className="flex items-center gap-2">
                           <Network className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -742,6 +772,23 @@ export default function KubernetesDashboardPage() {
               </div>
 
               <div className="flex items-center gap-2 text-xs font-mono">
+                {/* Container Selector */}
+                {selectedPodDetail?.containers && selectedPodDetail.containers.length > 0 && (
+                  <select
+                    aria-label="Container"
+                    value={selectedContainer}
+                    onChange={(e) => setSelectedContainer(e.target.value)}
+                    className="bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded px-2 py-1 text-xs text-[var(--text-primary)] focus:outline-none max-w-[160px]"
+                  >
+                    <option value="">Default ({selectedPodDetail.containers[0].name})</option>
+                    {selectedPodDetail.containers.map((c) => (
+                      <option key={c.name} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 {/* Tail Selector */}
                 <select
                   value={logTail}

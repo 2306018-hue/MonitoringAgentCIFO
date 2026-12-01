@@ -32,6 +32,19 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "cifo.fullname" . }}-backend-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.data.postgres.existingSecret }}
+                  key: postgres-password
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.data.redis.existingSecret }}
+                  key: redis-password
+            - name: DATABASE_DSN
+              value: "postgres://$(DB_USER):$(POSTGRES_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=disable"
           livenessProbe:
             {{- toYaml .Values.backend.livenessProbe | nindent 12 }}
           readinessProbe:

@@ -148,6 +148,12 @@ func TestListContainers_Filter(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, stopped, 1)
 	assert.Equal(t, "c2", stopped[0].ID)
+
+	// test exited filter
+	exited, err := svc.ListContainers(ctx, "exited")
+	assert.NoError(t, err)
+	assert.Len(t, exited, 1)
+	assert.Equal(t, "c2", exited[0].ID)
 }
 
 func TestGetContainer_Success(t *testing.T) {

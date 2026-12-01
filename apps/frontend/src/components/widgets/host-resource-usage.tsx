@@ -5,19 +5,21 @@ import { Cpu, HardDrive, Wifi, Sparkles, RefreshCw } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { dockerService } from "../../services/docker-service";
 import { aiService } from "../../services/ai-service";
+import { useMonitoringStore } from "../../store/monitoring-store";
 
 export function HostResourceUsage() {
   const [activeTab, setActiveTab] = React.useState<"cpu" | "network" | "ai">("cpu");
+  const { timeRangeParam, timeRangeLabel } = useMonitoringStore();
 
-  // Fetch real CPU/RAM metrics from Go Docker monitoring service
+  // Fetch real CPU/RAM metrics from Go Docker / VictoriaMetrics monitoring service
   const {
     data: cpuData,
     isLoading: isCpuLoading,
     isRefetching: isCpuRefetching,
     refetch: refetchCpu,
   } = useQuery({
-    queryKey: ["monitoring", "cpu-metrics"],
-    queryFn: () => dockerService.getCPUMetrics(),
+    queryKey: ["monitoring", "cpu-metrics", timeRangeParam],
+    queryFn: () => dockerService.getCPUMetrics(timeRangeParam),
     refetchInterval: 10000,
   });
 
@@ -28,8 +30,8 @@ export function HostResourceUsage() {
     isRefetching: isNetRefetching,
     refetch: refetchNet,
   } = useQuery({
-    queryKey: ["monitoring", "network-metrics"],
-    queryFn: () => dockerService.getNetworkMetrics(),
+    queryKey: ["monitoring", "network-metrics", timeRangeParam],
+    queryFn: () => dockerService.getNetworkMetrics(timeRangeParam),
     refetchInterval: 10000,
   });
 
@@ -55,32 +57,22 @@ export function HostResourceUsage() {
 
   const rawPoints = cpuData?.data || [];
 
-  // Prepare normalized points for SVG rendering
+  // Prepare normalized points for SVG rendering (no synthetic fallback arrays)
   const dataPoints = React.useMemo(() => {
     if (rawPoints.length === 0) {
-      return [
-        { time: "00:00", cpu: 20, ram: 50 },
-        { time: "00:01", cpu: 35, ram: 52 },
-        { time: "00:02", cpu: 28, ram: 51 },
-        { time: "00:03", cpu: 42, ram: 53 },
-      ];
+      return [];
     }
     return rawPoints.map((pt) => ({
       time: pt.timestamp,
-      cpu: Math.max(2, Math.min(100, Math.round(pt.value))),
-      ram: Math.max(5, Math.min(100, Math.round(pt.secondary ?? 50))),
+      cpu: Math.max(0, Math.min(100, Math.round(pt.value))),
+      ram: Math.max(0, Math.min(100, Math.round(pt.secondary ?? 0))),
     }));
   }, [rawPoints]);
 
   const rawNetPoints = netData?.data || [];
   const netPoints = React.useMemo(() => {
     if (rawNetPoints.length === 0) {
-      return [
-        { time: "00:00", rx: 15, tx: 10, rxRaw: 0.1, txRaw: 0.05 },
-        { time: "00:01", rx: 25, tx: 15, rxRaw: 0.15, txRaw: 0.08 },
-        { time: "00:02", rx: 20, tx: 12, rxRaw: 0.12, txRaw: 0.06 },
-        { time: "00:03", rx: 35, tx: 22, rxRaw: 0.2, txRaw: 0.1 },
-      ];
+      return [];
     }
     const maxVal = Math.max(
       ...rawNetPoints.map((p) => Math.max(p.value, p.secondary ?? 0)),
@@ -90,8 +82,8 @@ export function HostResourceUsage() {
       time: pt.timestamp,
       rxRaw: pt.value,
       txRaw: pt.secondary ?? 0,
-      rx: Math.max(4, Math.min(100, (pt.value / maxVal) * 85)),
-      tx: Math.max(4, Math.min(100, ((pt.secondary ?? 0) / maxVal) * 85)),
+      rx: Math.max(2, Math.min(100, (pt.value / maxVal) * 85)),
+      tx: Math.max(2, Math.min(100, ((pt.secondary ?? 0) / maxVal) * 85)),
     }));
   }, [rawNetPoints]);
 
@@ -177,7 +169,7 @@ export function HostResourceUsage() {
                 : "AI Inference Metrics"}
             </h3>
             <span className="text-[11px] font-mono text-[var(--text-muted)]">
-              Docker Engine Host Telemetry &bull; {stats?.total_containers ?? 0} Monitored Containers
+              {timeRangeLabel} &bull; {stats?.total_containers ?? 0} Monitored Containers
             </span>
           </div>
         </div>
@@ -234,7 +226,11 @@ export function HostResourceUsage() {
         <div className="relative w-full h-[140px] overflow-hidden rounded-lg bg-[var(--bg-secondary)]/40 p-2">
           {isCpuLoading && dataPoints.length === 0 ? (
             <div className="w-full h-full flex items-center justify-center text-xs font-mono text-[var(--text-muted)]">
-              Streaming metrics from Docker Engine...
+              Querying telemetry metrics...
+            </div>
+          ) : activeTab === "cpu" && dataPoints.length === 0 ? (
+            <div className="w-full h-full flex items-center justify-center text-xs font-mono text-[var(--text-muted)]">
+              No CPU/RAM telemetry samples returned for {timeRangeLabel}.
             </div>
           ) : activeTab === "cpu" ? (
             <svg
@@ -276,6 +272,12 @@ export function HostResourceUsage() {
                 strokeWidth="2.5"
               />
             </svg>
+          ) : activeTab === "network" && netPoints.length === 0 ? (
+            <div className="w-full h-full flex items-center justify-center text-xs font-mono text-[var(--text-muted)]">
+              {isNetLoading
+                ? "Querying network I/O metrics..."
+                : `No Network I/O telemetry samples returned for ${timeRangeLabel}.`}
+            </div>
           ) : activeTab === "network" ? (
             <svg
               viewBox="0 0 500 140"
@@ -323,7 +325,7 @@ export function HostResourceUsage() {
                 Prompt Tokens: <strong className="text-[var(--text-primary)]">{aiUsage?.prompt_tokens?.toLocaleString() ?? 0}</strong> &bull; Completion Tokens: <strong className="text-[var(--text-primary)]">{aiUsage?.completion_tokens?.toLocaleString() ?? 0}</strong>
               </span>
               <span className="text-[10px] text-[var(--text-muted)]">
-                Active Engine: <span className="text-pink-400 font-semibold">{aiUsage?.active_model || "Gemini 2.0 Flash / OpenAI"}</span> &bull; {aiUsage?.total_calls ?? 0} Total Inferences
+                Active Engine: <span className="text-pink-400 font-semibold">{aiUsage?.active_model || "Gemini 2.0 Flash / OpenAI"}</span> &bull; {aiUsage?.total_calls ?? aiUsage?.request_count ?? 0} Total Inferences
               </span>
             </div>
           )}

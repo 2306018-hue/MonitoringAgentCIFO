@@ -19,36 +19,9 @@ interface NotificationState {
   clearAll: () => void;
 }
 
-const defaultNotifications: NotificationItem[] = [
-  {
-    id: "notif-1",
-    title: "CPU Load Spike",
-    message: "node-worker-1 CPU spiked to 99% in production-cifo-1.",
-    severity: "critical",
-    timestamp: "10:14:19",
-    read: false,
-  },
-  {
-    id: "notif-2",
-    title: "Connection Timeout",
-    message: "target 'payment-gateway' CONNECTION TIMEOUT!",
-    severity: "error",
-    timestamp: "10:14:18",
-    read: false,
-  },
-  {
-    id: "notif-3",
-    title: "Docker Sync Completed",
-    message: "Docker daemon sync completed with 145 containers.",
-    severity: "info",
-    timestamp: "10:14:02",
-    read: true,
-  },
-];
-
 export const useNotificationStore = create<NotificationState>((set) => ({
-  notifications: defaultNotifications,
-  unreadCount: 2,
+  notifications: [],
+  unreadCount: 0,
 
   addNotification: (item) => {
     set((state) => {

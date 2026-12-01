@@ -113,4 +113,14 @@ export const dockerService = {
     });
     return res.data;
   },
+
+  // getSystemHealth retrieves real dependency health status
+  async getSystemHealth(): Promise<{
+    status: string;
+    checks: Record<string, string>;
+    timestamp: string;
+  }> {
+    const res = await apiClient.get("/api/v1/monitoring/health");
+    return res.data;
+  },
 };

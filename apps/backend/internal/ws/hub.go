@@ -13,6 +13,7 @@ type Hub struct {
 	topics       map[string]map[*Client]bool
 	onTopicSub   func(topic string)
 	onTopicEmpty func(topic string)
+	onConnCount  func(count int)
 	logger       *slog.Logger
 }
 
@@ -33,11 +34,23 @@ func (h *Hub) SetCallbacks(onSub func(string), onEmpty func(string)) {
 	h.onTopicEmpty = onEmpty
 }
 
+// SetConnectionMetricsHook sets a callback invoked whenever active client count changes.
+func (h *Hub) SetConnectionMetricsHook(fn func(count int)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onConnCount = fn
+}
+
 // Register adds client connection
 func (h *Hub) Register(c *Client) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.clients[c] = true
+	count := len(h.clients)
+	connHook := h.onConnCount
+	h.mu.Unlock()
+	if connHook != nil {
+		connHook(count)
+	}
 	h.logger.Debug("ws client connected", slog.String("user", c.username))
 }
 
@@ -49,6 +62,8 @@ func (h *Hub) Unregister(c *Client) {
 		return
 	}
 	delete(h.clients, c)
+	count := len(h.clients)
+	connHook := h.onConnCount
 
 	// clean up client topics
 	topicsToNotify := make([]string, 0)
@@ -64,6 +79,9 @@ func (h *Hub) Unregister(c *Client) {
 	emptyCb := h.onTopicEmpty
 	h.mu.Unlock()
 
+	if connHook != nil {
+		connHook(count)
+	}
 	c.Close()
 	h.logger.Debug("ws client disconnected", slog.String("user", c.username))
 

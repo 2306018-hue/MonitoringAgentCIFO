@@ -68,6 +68,25 @@ services:
       - "--web.enable-lifecycle"
     depends_on:
       - victoriametrics
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - cifo-network
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: cifo-alertmanager
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - cifo-network
 
@@ -83,6 +102,20 @@ services:
     networks:
       - cifo-network
 
+  promtail:
+    image: grafana/promtail:3.0.0
+    container_name: cifo-promtail
+    restart: unless-stopped
+    command: -config.file=/etc/promtail/promtail-config.yaml
+    volumes:
+      - ./promtail/promtail-config.yaml:/etc/promtail/promtail-config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    depends_on:
+      - loki
+    networks:
+      - cifo-network
+
   tempo:
     image: grafana/tempo:2.4.1
     container_name: cifo-tempo
@@ -95,6 +128,49 @@ services:
     volumes:
       - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo_data:/tmp/tempo
+    networks:
+      - cifo-network
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: cifo-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+    depends_on:
+      - victoriametrics
+      - loki
+      - tempo
+    networks:
+      - cifo-network
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.0
+    container_name: cifo-node-exporter
+    restart: unless-stopped
+    ports:
+      - "9100:9100"
+    networks:
+      - cifo-network
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: cifo-cadvisor
+    restart: unless-stopped
+    ports:
+      - "8082:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
     networks:
       - cifo-network
 
@@ -132,6 +208,9 @@ services:
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_ROOT_TOKEN_ID:-cifo-vault-root-token}
       VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+    # Note: Vault runs in -dev mode for local testbed; scripts/init-vault.ps1 seeds secrets on startup.
+    volumes:
+      - vault_data:/vault/file
     cap_add:
       - IPC_LOCK
     networks:
@@ -180,6 +259,8 @@ volumes:
   redis_data:
   vm_data:
   prometheus_data:
+  alertmanager_data:
   loki_data:
   tempo_data:
+  grafana_data:
   vault_data:

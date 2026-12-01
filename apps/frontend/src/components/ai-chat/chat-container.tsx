@@ -181,7 +181,7 @@ export const ChatContainer: React.FC = () => {
   };
 
   const handleSelectModel = (model: ModelInfo) => {
-    setSelectedModel(model.model_name || model.id);
+    setSelectedModel(model.id || model.model_name);
     setSelectedProvider(model.provider);
   };
 
@@ -220,7 +220,7 @@ export const ChatContainer: React.FC = () => {
         id: res.message_id,
         session_id: res.session_id,
         role: "assistant",
-        content: (res as any).reply || (res as any).content || "",
+        content: res.reply || res.content || "",
         tool_calls: res.tool_calls || (res.pending_tool_call ? [res.pending_tool_call] : undefined),
         latency_ms: res.latency_ms,
         cost_usd: res.cost_usd,
@@ -230,20 +230,23 @@ export const ChatContainer: React.FC = () => {
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (err: any) {
       const errMsg =
-        err?.response?.data?.message || err?.message || "Failed to communicate with AI service";
+        err?.response?.data?.detail ||
+        err?.response?.data?.message ||
+        err?.message ||
+        "Failed to communicate with AI service";
       setError(errMsg);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleApproveTool = async (toolCallId: string) => {
+  const handleApproveTool = async (actionId: string) => {
     if (!activeSessionId) return;
 
     try {
       const res = await aiService.approveTool({
         session_id: activeSessionId,
-        tool_call_id: toolCallId,
+        tool_call_id: actionId,
         approved: true,
       });
 
@@ -254,7 +257,7 @@ export const ChatContainer: React.FC = () => {
           return {
             ...msg,
             tool_calls: msg.tool_calls.map((tc) =>
-              tc.id === toolCallId
+              tc.id === actionId || tc.approval_id === actionId
                 ? { ...tc, status: "executed", result: res.result || res.message }
                 : tc
             ),
@@ -263,17 +266,22 @@ export const ChatContainer: React.FC = () => {
       );
     } catch (err: any) {
       console.error("Tool approval failed", err);
-      setError(err?.response?.data?.message || "Failed to execute approved action");
+      setError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          err?.message ||
+          "Failed to execute approved action"
+      );
     }
   };
 
-  const handleRejectTool = async (toolCallId: string, reason?: string) => {
+  const handleRejectTool = async (actionId: string, reason?: string) => {
     if (!activeSessionId) return;
 
     try {
       await aiService.approveTool({
         session_id: activeSessionId,
-        tool_call_id: toolCallId,
+        tool_call_id: actionId,
         approved: false,
         reason: reason || "User rejected execution",
       });
@@ -284,7 +292,7 @@ export const ChatContainer: React.FC = () => {
           return {
             ...msg,
             tool_calls: msg.tool_calls.map((tc) =>
-              tc.id === toolCallId
+              tc.id === actionId || tc.approval_id === actionId
                 ? { ...tc, status: "rejected", result: `Rejected: ${reason || "User rejected"}` }
                 : tc
             ),
@@ -293,6 +301,12 @@ export const ChatContainer: React.FC = () => {
       );
     } catch (err: any) {
       console.error("Tool rejection failed", err);
+      setError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          err?.message ||
+          "Failed to reject action"
+      );
     }
   };
 

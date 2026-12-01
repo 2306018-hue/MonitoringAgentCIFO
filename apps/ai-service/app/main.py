@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -153,6 +154,12 @@ class DiagnoseRequest(BaseModel):
 class DiagnoseResponse(BaseModel):
     incident_id: str
     rca_summary: str
+    root_cause: str = ""
+    impact_analysis: str = ""
+    recommended_actions: list[str] = Field(default_factory=list)
+    prevention_steps: list[str] = Field(default_factory=list)
+    confidence_score: float = 0.8
+    generated_at: str = ""
     model_used: str
     provider_name: str
     input_tokens: int = 0
@@ -227,10 +234,13 @@ async def chat_endpoint(req: ChatRequest) -> ChatResponse:
 
     memory = session_memories[req.session_id]
 
-    # hydrate history if memory empty
+    # hydrate history if memory empty, sanitizing and filtering injected content
     if not memory.messages and req.history:
         for item in req.history:
-            memory.add_message(role=item.get("role", "user"), content=item.get("content", ""))
+            hist_content = PromptSanitizer.sanitize_input(item.get("content", ""))
+            hist_injected, _ = PromptSanitizer.detect_injection(hist_content)
+            if not hist_injected:
+                memory.add_message(role=item.get("role", "user"), content=hist_content)
 
     memory.add_message(role="user", content=clean_message)
     context_msgs = memory.get_context()
@@ -278,6 +288,73 @@ async def chat_endpoint(req: ChatRequest) -> ChatResponse:
     )
 
 
+def _render_diagnosis_prompt(req: DiagnoseRequest) -> str:
+    # Substitute placeholders literally so braces in alert names or logs cannot raise KeyError/ValueError.
+    return (
+        DIAGNOSIS_PROMPT.replace("{alert_name}", req.alert_name)
+        .replace("{resource}", req.resource)
+        .replace("{namespace}", req.namespace)
+        .replace("{severity}", req.severity)
+    )
+
+
+def _extract_structured_rca(content: str) -> dict[str, Any]:
+    # Extract markdown sections into structured fields with concise fallbacks.
+    sections: dict[str, str] = {}
+    current_heading = ""
+    buffer: list[str] = []
+
+    for line in content.splitlines():
+        heading_match = re.match(r"^\s*#{1,4}\s+(.*)$", line)
+        if heading_match:
+            if current_heading:
+                sections[current_heading] = "\n".join(buffer).strip()
+            current_heading = heading_match.group(1).strip().lower()
+            buffer = []
+        else:
+            buffer.append(line)
+    if current_heading:
+        sections[current_heading] = "\n".join(buffer).strip()
+
+    def pick_section(keywords: tuple[str, ...]) -> str:
+        for title, body in sections.items():
+            if any(k in title for k in keywords) and body:
+                return body
+        return ""
+
+    root_cause = pick_section(("root cause", "penyebab"))
+    impact = pick_section(("impact", "dampak"))
+    remediation_raw = pick_section(("remediation", "recommended", "mitigation", "action", "tindakan"))
+    prevention_raw = pick_section(("prevention", "hardening", "permanent"))
+
+    def extract_bullets(block: str) -> list[str]:
+        items: list[str] = []
+        for raw_line in block.splitlines():
+            cleaned = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", raw_line).strip()
+            if cleaned:
+                items.append(cleaned)
+        return items
+
+    recommended_actions = extract_bullets(remediation_raw)
+    prevention_steps = extract_bullets(prevention_raw)
+
+    if not prevention_steps:
+        prevention_steps = [
+            step for step in recommended_actions if "permanent" in step.lower() or "alert" in step.lower()
+        ]
+    if not root_cause:
+        paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+        root_cause = paragraphs[1] if len(paragraphs) > 1 else (paragraphs[0] if paragraphs else "")
+
+    return {
+        "root_cause": root_cause,
+        "impact_analysis": impact,
+        "recommended_actions": recommended_actions,
+        "prevention_steps": prevention_steps,
+        "confidence_score": 0.85 if root_cause else 0.7,
+    }
+
+
 @app.post("/api/v1/diagnose", response_model=DiagnoseResponse)
 async def diagnose_endpoint(req: DiagnoseRequest) -> DiagnoseResponse:
     # generate automated rca
@@ -285,14 +362,20 @@ async def diagnose_endpoint(req: DiagnoseRequest) -> DiagnoseResponse:
     trace_id, _ = get_current_trace_ids()
     logger.info("received rca diagnose request for incident %s (trace: %s)", req.incident_id, trace_id)
 
-    prompt_text = DIAGNOSIS_PROMPT.format(
-        alert_name=req.alert_name,
-        resource=req.resource,
-        namespace=req.namespace,
-        severity=req.severity,
-    )
+    prompt_text = _render_diagnosis_prompt(req)
+    sanitized_logs = PromptSanitizer.sanitize_input(req.logs) if req.logs else ""
+    if sanitized_logs:
+        logs_injected, inj_type = PromptSanitizer.detect_injection(sanitized_logs)
+        if logs_injected:
+            logger.warning("stripped potential prompt injection in diagnose logs: %s", inj_type)
+            sanitized_logs = "[Log snippet redacted by prompt security filter due to suspicious instruction pattern]"
+    metrics_block = json.dumps(req.metrics, ensure_ascii=False) if req.metrics else "{}"
 
-    full_query = f"{prompt_text}\n\nRecent Telemetry and Logs:\n{req.logs if req.logs else 'No raw logs attached.'}"
+    full_query = (
+        f"{prompt_text}\n\n"
+        f"Recent Telemetry and Logs:\n{sanitized_logs if sanitized_logs else 'No raw logs attached.'}\n\n"
+        f"Incident Metadata & Metrics:\n{metrics_block}"
+    )
     diag_messages = [ChatMessage(role="user", content=full_query)]
 
     if tracer:
@@ -314,9 +397,17 @@ async def diagnose_endpoint(req: DiagnoseRequest) -> DiagnoseResponse:
             system_instruction=SYSTEM_PROMPT,
         )
 
+    structured = _extract_structured_rca(response.content)
+
     return DiagnoseResponse(
         incident_id=req.incident_id,
         rca_summary=response.content,
+        root_cause=structured["root_cause"],
+        impact_analysis=structured["impact_analysis"],
+        recommended_actions=structured["recommended_actions"],
+        prevention_steps=structured["prevention_steps"],
+        confidence_score=structured["confidence_score"],
+        generated_at=datetime.now(timezone.utc).isoformat(),
         model_used=response.model_used,
         provider_name=response.provider_name,
         input_tokens=response.input_tokens,

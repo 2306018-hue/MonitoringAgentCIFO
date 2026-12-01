@@ -102,14 +102,14 @@ groups:
 
       # 10. Backend Health Check Failed
       - alert: BackendHealthCheckFailed
-        expr: probe_success{job="cifo-backend"} == 0
+        expr: up{job="cifo-backend"} == 0
         for: 30s
         labels:
           severity: CRITICAL
           source: backend
         annotations:
-          summary: "CIFO Backend /healthz probe failed"
-          description: "Backend health endpoint has been failing for more than 30 seconds."
+          summary: "CIFO Backend /metrics scrape failed"
+          description: "Backend Prometheus target has been unreachable for more than 30 seconds."
 
       # 11. AI Service Unavailable
       - alert: AIServiceUnavailable

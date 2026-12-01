@@ -70,7 +70,7 @@ if ($dbHost -eq "127.0.0.1" -or $dbHost -eq "localhost") {
     if (-not ($dbConnected -and $redisConnected -and $vaultConnected -and $argoConnected)) {
         Write-Host "`n  [PERINGATAN KRITIS] Beberapa layanan utama di Laptop 2 ($dbHost) tidak dapat dijangkau!" -ForegroundColor Red
         Write-Host "  Langkah perbaikan:" -ForegroundColor Yellow
-        Write-Host "  1. Pastikan 'start-infra.bat' sudah dijalankan di Laptop 2." -ForegroundColor Yellow
+        Write-Host "  1. Pastikan 'start-cifo.bat' atau Docker Compose infra sudah dijalankan di Laptop 2." -ForegroundColor Yellow
         Write-Host "  2. Pastikan Windows Firewall di Laptop 2 MENGIZINKAN port: 5432, 6379, 8200, 8443, 8444." -ForegroundColor Yellow
         Write-Host "  3. Pastikan Laptop 1 dan Laptop 2 terhubung ke jaringan (WiFi/LAN) yang sama." -ForegroundColor Yellow
         Write-Host "  Tekan sembarang tombol untuk tetap mencoba melanjutkan (aplikasi mungkin error)..." -ForegroundColor Gray

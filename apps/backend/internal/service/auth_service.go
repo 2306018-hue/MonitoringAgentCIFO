@@ -71,7 +71,10 @@ func NewAuthService(
 func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (*AuthClaims, error) {
 	// check development mock token fallback
 	if s.cfg.Environment == "development" && strings.HasPrefix(tokenString, "dev-token-") {
-		role := strings.TrimPrefix(tokenString, "dev-token-")
+		role := strings.TrimSpace(strings.TrimPrefix(tokenString, "dev-token-"))
+		if role == "" {
+			return nil, errors.New("invalid development token: missing role")
+		}
 		var roles []string
 		switch role {
 		case "admin":
@@ -105,8 +108,15 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (*A
 		return nil, errors.New("token has been revoked")
 	}
 
-	// parse jwt with jwks key function
+	// parse jwt with jwks key function and issuer validation when configured
 	claims := &AuthClaims{}
+	parserOpts := []jwt.ParserOption{
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+	}
+	if s.cfg != nil && s.cfg.KeycloakIssuer != "" {
+		parserOpts = append(parserOpts, jwt.WithIssuer(s.cfg.KeycloakIssuer))
+	}
+
 	token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
@@ -118,7 +128,7 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (*A
 		}
 
 		return s.jwks.GetKey(kid)
-	})
+	}, parserOpts...)
 
 	if err != nil {
 		return nil, fmt.Errorf("invalid token: %w", err)
@@ -146,7 +156,7 @@ func (s *AuthService) ExtractRole(claims *AuthClaims) string {
 	return "viewer"
 }
 
-// SyncUser syncs keycloak user
+// SyncUser syncs keycloak user while preserving existing DB-managed role changes.
 func (s *AuthService) SyncUser(ctx context.Context, claims *AuthClaims) (*model.User, error) {
 	role := s.ExtractRole(claims)
 	name := claims.Name
@@ -155,6 +165,23 @@ func (s *AuthService) SyncUser(ctx context.Context, claims *AuthClaims) (*model.
 	}
 	if name == "" {
 		name = claims.Email
+	}
+
+	// Preserve existing role & active state already stored in PostgreSQL (e.g. role edits from /settings).
+	if s.userRepo != nil {
+		existing, err := s.userRepo.FindByKeycloakID(ctx, claims.Subject)
+		if err != nil {
+			return nil, fmt.Errorf("lookup user by keycloak id: %w", err)
+		}
+		if existing == nil && claims.Email != "" {
+			existing, err = s.userRepo.FindByEmail(ctx, claims.Email)
+			if err != nil {
+				return nil, fmt.Errorf("lookup user by email: %w", err)
+			}
+		}
+		if existing != nil && existing.Role != "" {
+			role = existing.Role
+		}
 	}
 
 	user := &model.User{
@@ -174,6 +201,9 @@ func (s *AuthService) SyncUser(ctx context.Context, claims *AuthClaims) (*model.
 
 // BlacklistToken adds token to redis
 func (s *AuthService) BlacklistToken(ctx context.Context, tokenString string, exp time.Time) error {
+	if s.redis == nil {
+		return nil
+	}
 	ttl := time.Until(exp)
 	if ttl <= 0 {
 		return nil

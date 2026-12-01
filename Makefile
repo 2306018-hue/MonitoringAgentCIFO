@@ -32,11 +32,27 @@ build:
 
 migrate-up:
 	@echo "Running migrations..."
-	go run apps/backend/cmd/migrator/main.go up
+	@for f in $$(ls apps/backend/migrations/*.up.sql | sort); do \
+		ver=$$(basename "$$f" .up.sql); \
+		psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());" >/dev/null; \
+		applied=$$(psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -tAc "SELECT 1 FROM schema_migrations WHERE version='$$ver';"); \
+		if [ "$$applied" != "1" ]; then \
+			echo "Applying $$ver..."; \
+			psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -v ON_ERROR_STOP=1 -f "$$f"; \
+			psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -v ON_ERROR_STOP=1 -c "INSERT INTO schema_migrations (version) VALUES ('$$ver') ON CONFLICT DO NOTHING;"; \
+		fi; \
+	done
 
 migrate-down:
-	@echo "Reverting migrations..."
-	go run apps/backend/cmd/migrator/main.go down
+	@echo "Reverting latest migration..."
+	@latest=$$(psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -tAc "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1;"); \
+	if [ -n "$$latest" ] && [ -f "apps/backend/migrations/$$latest.down.sql" ]; then \
+		echo "Reverting $$latest..."; \
+		psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -v ON_ERROR_STOP=1 -f "apps/backend/migrations/$$latest.down.sql"; \
+		psql "$${DATABASE_DSN:-postgres://cifo_admin:cifo_secure_password@localhost:5432/cifo_db?sslmode=disable}" -v ON_ERROR_STOP=1 -c "DELETE FROM schema_migrations WHERE version='$$latest';"; \
+	else \
+		echo "No migration to revert."; \
+	fi
 
 seed:
 	@echo "Seeding initial config..."

@@ -87,3 +87,23 @@ def test_diagnose_rca() -> None:
     data = resp.json()
     assert data["incident_id"] == "inc-999"
     assert "Root Cause" in data["rca_summary"] or "CIFO" in data["rca_summary"]
+    assert "root_cause" in data
+    assert "recommended_actions" in data
+    assert data["generated_at"] != ""
+
+
+def test_diagnose_rca_handles_braces_in_labels() -> None:
+    payload = {
+        "incident_id": "inc-braces-1",
+        "alert_name": "HighLatency{service=\"api\"}",
+        "severity": "warning",
+        "resource": "pod/{api-0}",
+        "namespace": "{prod}",
+        "logs": "timeout while calling upstream",
+        "metrics": {"error_rate": 0.12},
+    }
+    resp = client.post("/api/v1/diagnose", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["incident_id"] == "inc-braces-1"
+    assert isinstance(data["recommended_actions"], list)

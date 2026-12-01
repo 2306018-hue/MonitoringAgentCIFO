@@ -16,16 +16,17 @@ import (
 // mockUserRepo mocks UserRepository
 type mockUserRepo struct {
 	upserted *model.User
+	existing *model.User
 }
 
 func (m *mockUserRepo) FindByID(ctx context.Context, id string) (*model.User, error) {
-	return nil, nil
+	return m.existing, nil
 }
 func (m *mockUserRepo) FindByEmail(ctx context.Context, email string) (*model.User, error) {
-	return nil, nil
+	return m.existing, nil
 }
 func (m *mockUserRepo) FindByKeycloakID(ctx context.Context, keycloakID string) (*model.User, error) {
-	return nil, nil
+	return m.existing, nil
 }
 func (m *mockUserRepo) UpsertKeycloakUser(ctx context.Context, user *model.User) (*model.User, error) {
 	m.upserted = user
@@ -196,4 +197,41 @@ func TestBlacklistToken_Expired(t *testing.T) {
 	svc := &AuthService{}
 	err := svc.BlacklistToken(context.Background(), "token-1", time.Now().Add(-1*time.Hour))
 	assert.NoError(t, err)
+}
+
+func TestBlacklistToken_NilRedis(t *testing.T) {
+	svc := &AuthService{}
+	err := svc.BlacklistToken(context.Background(), "token-1", time.Now().Add(1*time.Hour))
+	assert.NoError(t, err)
+}
+
+func TestValidateToken_EmptyDevRoleFails(t *testing.T) {
+	cfg := &config.Config{Environment: "development"}
+	svc := NewAuthService(cfg, nil, nil, nil, nil, nil)
+	_, err := svc.ValidateToken(context.Background(), "dev-token-")
+	assert.Error(t, err)
+}
+
+func TestSyncUser_PreservesDBRole(t *testing.T) {
+	mockRepo := &mockUserRepo{
+		existing: &model.User{
+			ID:         "11111111-1111-1111-1111-111111111111",
+			Email:      "user@cifo.local",
+			Role:       "devops",
+			KeycloakID: "kc-existing",
+			IsActive:   true,
+		},
+	}
+	svc := NewAuthService(&config.Config{}, mockRepo, nil, nil, nil, nil)
+
+	claims := &AuthClaims{
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "kc-existing"},
+		Email:            "user@cifo.local",
+		Name:             "Existing User",
+		RealmAccess:      RealmRoles{Roles: []string{"viewer"}},
+	}
+
+	user, err := svc.SyncUser(context.Background(), claims)
+	assert.NoError(t, err)
+	assert.Equal(t, "devops", user.Role)
 }

@@ -86,6 +86,11 @@ func (m *Metrics) Handler() echo.HandlerFunc {
 	}
 }
 
+// SetActiveWebsocketConns updates the Prometheus active_websocket_connections gauge.
+func (m *Metrics) SetActiveWebsocketConns(count int) {
+	m.activeWebsocketConns.Set(float64(count))
+}
+
 // Middleware records http metrics
 func (m *Metrics) Middleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {

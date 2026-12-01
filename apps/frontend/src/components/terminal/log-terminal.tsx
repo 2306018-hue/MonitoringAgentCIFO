@@ -42,14 +42,27 @@ export function LogTerminal({
   const topics = React.useMemo(() => (topic ? [topic] : []), [topic]);
   const { isConnected, status } = useWebSocket(topics, { enabled: !!topic });
 
-  // sync initial logs if updated
+  // sync initial logs when props update or topic switches
   const prevInitialLogsRef = React.useRef(initialLogs);
+  const prevTopicRef = React.useRef(topic);
   React.useEffect(() => {
-    if (initialLogs && initialLogs !== prevInitialLogsRef.current && initialLogs.length > 0) {
+    const topicChanged = topic !== prevTopicRef.current;
+    if (topicChanged) {
+      prevTopicRef.current = topic;
       prevInitialLogsRef.current = initialLogs;
-      setLogs((prev) => (prev.length === 0 ? initialLogs : prev));
+      setLogs(initialLogs.slice(-maxLines));
+      return;
     }
-  }, [initialLogs]);
+
+    if (initialLogs && initialLogs !== prevInitialLogsRef.current) {
+      prevInitialLogsRef.current = initialLogs;
+      if (!topic) {
+        setLogs(initialLogs.slice(-maxLines));
+      } else if (initialLogs.length > 0) {
+        setLogs((prev) => (prev.length === 0 ? initialLogs.slice(-maxLines) : prev));
+      }
+    }
+  }, [initialLogs, topic, maxLines]);
 
   // listen to ws messages for this topic
   React.useEffect(() => {
@@ -146,16 +159,18 @@ export function LogTerminal({
       textColor = "text-cyan-400/80";
     }
 
-    if (!filterText.trim()) {
+    const trimmedFilter = filterText.trim();
+    if (!trimmedFilter) {
       return <span className={textColor}>{line}</span>;
     }
 
-    // highlight search match
-    const parts = line.split(new RegExp(`(${filterText})`, "gi"));
+    // Escape special regex metacharacters so log characters like [, (, *, \ never throw SyntaxError.
+    const escaped = trimmedFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const parts = line.split(new RegExp(`(${escaped})`, "gi"));
     return (
       <span className={textColor}>
         {parts.map((part, i) =>
-          part.toLowerCase() === filterText.toLowerCase() ? (
+          part.toLowerCase() === trimmedFilter.toLowerCase() ? (
             <mark key={i} className="bg-yellow-500/30 text-yellow-200 px-0.5 rounded">
               {part}
             </mark>

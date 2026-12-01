@@ -77,11 +77,10 @@ Write-Host "  - PostgreSQL:       localhost:5432 (cifo_db / cifo_admin)" -Foregr
 Write-Host "  - Redis:            localhost:6379 (requirepass)" -ForegroundColor Gray
 Write-Host "  - VictoriaMetrics:  http://localhost:8428" -ForegroundColor Gray
 Write-Host "  - Prometheus:       http://localhost:9090" -ForegroundColor Gray
+Write-Host "  - Alertmanager:     http://localhost:9093" -ForegroundColor Gray
 Write-Host "  - Grafana Loki:     http://localhost:3100" -ForegroundColor Gray
 Write-Host "  - Grafana Tempo:    http://localhost:3200 (OTLP: 4317/4318)" -ForegroundColor Gray
-
-Write-Host "`nTo start monitoring UI (Alertmanager & Grafana):" -ForegroundColor White
-Write-Host "  docker compose -f infrastructure/local-testbed/docker-compose.monitoring.yml up -d" -ForegroundColor Gray
+Write-Host "  - Grafana UI:       http://localhost:3000" -ForegroundColor Gray
 
 Write-Host "`nTo provision local K3d Kubernetes cluster & ArgoCD:" -ForegroundColor White
 Write-Host "  powershell -ExecutionPolicy Bypass -File infrastructure/local-testbed/k3d/setup-cluster.ps1" -ForegroundColor Gray

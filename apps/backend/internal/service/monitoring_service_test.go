@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/cifo-monitoring/backend/internal/integration"
 	"github.com/cifo-monitoring/backend/internal/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -94,6 +96,23 @@ func TestGetDashboardStats(t *testing.T) {
 	assert.Equal(t, 2, stats.ContainersOff)
 }
 
+type mockVMClient struct {
+	mock.Mock
+}
+
+func (m *mockVMClient) Ping(ctx context.Context) error {
+	args := m.Called(ctx)
+	return args.Error(0)
+}
+
+func (m *mockVMClient) QueryRange(ctx context.Context, promQL string, start, end time.Time, step time.Duration) ([]integration.MetricSample, error) {
+	args := m.Called(ctx, promQL, start, end, step)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]integration.MetricSample), args.Error(1)
+}
+
 func TestGetCPUMetrics(t *testing.T) {
 	mockDocker := new(MockDockerService)
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -102,8 +121,33 @@ func TestGetCPUMetrics(t *testing.T) {
 	ctx := context.Background()
 	points, err := svc.GetCPUMetrics(ctx, "1h")
 	assert.NoError(t, err)
-	assert.Len(t, points, 8)
+	assert.Len(t, points, 1)
 	assert.NotEmpty(t, points[0].Timestamp)
+
+	// second real sample appends rather than synthesizing fake history
+	points2, err := svc.GetCPUMetrics(ctx, "1h")
+	assert.NoError(t, err)
+	assert.Len(t, points2, 2)
+}
+
+func TestGetCPUMetrics_FromVictoriaMetrics(t *testing.T) {
+	mockDocker := new(MockDockerService)
+	vmMock := new(mockVMClient)
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	svc := NewMonitoringServiceWithVM(mockDocker, nil, vmMock, logger)
+
+	t0 := time.Now().Add(-10 * time.Minute)
+	t1 := time.Now().Add(-5 * time.Minute)
+	vmMock.On("QueryRange", mock.Anything, mock.MatchedBy(func(q string) bool { return q != "" }), mock.Anything, mock.Anything, 1*time.Minute).
+		Return([]integration.MetricSample{
+			{Timestamp: t0, Value: 33.4},
+			{Timestamp: t1, Value: 41.2},
+		}, nil)
+
+	points, err := svc.GetCPUMetrics(context.Background(), "15m")
+	assert.NoError(t, err)
+	assert.Len(t, points, 2)
+	assert.Equal(t, 33.4, points[0].Value)
 }
 
 func TestGetMemoryMetrics(t *testing.T) {
@@ -114,9 +158,9 @@ func TestGetMemoryMetrics(t *testing.T) {
 	ctx := context.Background()
 	points, err := svc.GetMemoryMetrics(ctx, "1h")
 	assert.NoError(t, err)
-	assert.Len(t, points, 8)
+	assert.Len(t, points, 1)
 	assert.NotEmpty(t, points[0].Timestamp)
-	assert.Greater(t, points[0].Value, 0.0)
+	assert.GreaterOrEqual(t, points[0].Value, 0.0)
 }
 
 func TestGetNetworkMetrics(t *testing.T) {
@@ -127,6 +171,6 @@ func TestGetNetworkMetrics(t *testing.T) {
 	ctx := context.Background()
 	points, err := svc.GetNetworkMetrics(ctx, "1h")
 	assert.NoError(t, err)
-	assert.Len(t, points, 8)
+	assert.Len(t, points, 1)
 	assert.NotEmpty(t, points[0].Timestamp)
 }

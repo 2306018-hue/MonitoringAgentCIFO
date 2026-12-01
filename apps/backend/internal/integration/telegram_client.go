@@ -20,6 +20,7 @@ type TelegramClient interface {
 
 // HTTPTelegramClient implementation
 type HTTPTelegramClient struct {
+	credMu     sync.RWMutex
 	token      string
 	chatID     string
 	client     *http.Client
@@ -40,8 +41,22 @@ func NewTelegramClient(token, chatID string, logger *slog.Logger) *HTTPTelegramC
 	}
 }
 
+// SetCredentials updates Telegram bot token and chat ID dynamically when non-empty.
+func (c *HTTPTelegramClient) SetCredentials(token, chatID string) {
+	c.credMu.Lock()
+	defer c.credMu.Unlock()
+	if token != "" {
+		c.token = token
+	}
+	if chatID != "" {
+		c.chatID = chatID
+	}
+}
+
 // IsConfigured checks credentials
 func (c *HTTPTelegramClient) IsConfigured() bool {
+	c.credMu.RLock()
+	defer c.credMu.RUnlock()
 	return c.token != "" && c.chatID != ""
 }
 
@@ -73,10 +88,13 @@ func (c *HTTPTelegramClient) checkRateLimit() bool {
 
 // SendMessage sends message
 func (c *HTTPTelegramClient) SendMessage(ctx context.Context, text string) error {
-	// graceful unconfigured check
-	if !c.IsConfigured() {
-		c.logger.Debug("telegram client unconfigured", slog.String("message_preview", text[:min(len(text), 60)]))
-		return nil
+	c.credMu.RLock()
+	token := c.token
+	chatID := c.chatID
+	c.credMu.RUnlock()
+
+	if token == "" || chatID == "" {
+		return fmt.Errorf("telegram bot token or chat ID is not configured")
 	}
 
 	// check rate limit
@@ -84,12 +102,11 @@ func (c *HTTPTelegramClient) SendMessage(ctx context.Context, text string) error
 		return fmt.Errorf("telegram rate limit exceeded (max 30/min)")
 	}
 
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", c.token)
+	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
 
 	reqBody := map[string]interface{}{
-		"chat_id":                  c.chatID,
+		"chat_id":                  chatID,
 		"text":                     text,
-		"parse_mode":               "Markdown",
 		"disable_web_page_preview": true,
 	}
 

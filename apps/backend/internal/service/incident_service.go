@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/cifo-monitoring/backend/internal/model"
@@ -32,6 +33,8 @@ type DefaultIncidentService struct {
 	auditRepo    repository.AuditRepository
 	notification NotificationService
 	logger       *slog.Logger
+	escalatedMu  sync.Mutex
+	escalatedAt  map[string]time.Time
 }
 
 // NewIncidentService creates service
@@ -46,6 +49,7 @@ func NewIncidentService(
 		auditRepo:    audit,
 		notification: notif,
 		logger:       logger,
+		escalatedAt:  make(map[string]time.Time),
 	}
 }
 
@@ -80,6 +84,14 @@ func (s *DefaultIncidentService) ProcessAlertmanagerWebhook(ctx context.Context,
 		if resourceID == "" {
 			resourceID = alert.Labels["instance"]
 			resourceType = "host"
+		}
+		if resourceID == "" {
+			resourceID = alert.Labels["service"]
+			resourceType = "service"
+		}
+		if resourceID == "" {
+			resourceID = "global:" + alertName
+			resourceType = "system"
 		}
 
 		namespace := alert.Labels["namespace"]
@@ -332,15 +344,38 @@ func (s *DefaultIncidentService) EscalateIncident(ctx context.Context, id string
 	return nil
 }
 
-// CheckEscalations checks unacknowledged
+// CheckEscalations checks unacknowledged incidents and notifies at most once per cooldown window.
 func (s *DefaultIncidentService) CheckEscalations(ctx context.Context) error {
+	const escalationCooldown = 1 * time.Hour
+
 	// 15 minutes unacknowledged
 	unacknowledged, err := s.repo.GetUnacknowledgedOlderThan(ctx, 15*time.Minute)
 	if err != nil {
 		return fmt.Errorf("get unacknowledged incidents: %w", err)
 	}
 
+	now := time.Now()
+	s.escalatedMu.Lock()
+	if s.escalatedAt == nil {
+		s.escalatedAt = make(map[string]time.Time)
+	}
+	toEscalate := make([]*model.Incident, 0, len(unacknowledged))
 	for _, inc := range unacknowledged {
+		if lastSent, ok := s.escalatedAt[inc.ID]; ok && now.Sub(lastSent) < escalationCooldown {
+			continue
+		}
+		s.escalatedAt[inc.ID] = now
+		toEscalate = append(toEscalate, inc)
+	}
+	// Prune stale cooldown entries to prevent unbounded map growth
+	for id, ts := range s.escalatedAt {
+		if now.Sub(ts) >= escalationCooldown {
+			delete(s.escalatedAt, id)
+		}
+	}
+	s.escalatedMu.Unlock()
+
+	for _, inc := range toEscalate {
 		s.logger.Warn("auto-escalating unacknowledged incident", slog.String("id", inc.ID), slog.String("title", inc.Title))
 		if s.notification != nil {
 			s.notification.Notify(ctx, inc, true)

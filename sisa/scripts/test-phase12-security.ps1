@@ -170,9 +170,10 @@ try {
 Write-Host "`n[6/6] Verifying Security Scanners (gosec & gitleaks)..." -ForegroundColor Yellow
 
 # Gosec verification
+$rootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $gosecBin = [System.IO.Path]::Combine((go env GOPATH), 'bin', 'gosec.exe')
 if (Test-Path $gosecBin) {
-    Push-Location "d:\agent v2\apps\backend"
+    Push-Location (Join-Path $rootDir "apps\backend")
     $gosecOutput = & $gosecBin -fmt=json ./cmd/... ./internal/... ./pkg/... 2>$null | ConvertFrom-Json
     Pop-Location
     $gosecIssues = $gosecOutput.Issues.Count
@@ -182,7 +183,7 @@ if (Test-Path $gosecBin) {
 }
 
 # Gitleaks verification
-$gitleaksRun = docker run --rm -v "d:\agent v2:/path:ro" zricethezav/gitleaks:latest git /path --log-opts="-n 10" -i /path/.gitleaksignore 2>&1
+$gitleaksRun = docker run --rm -v "${rootDir}:/path:ro" zricethezav/gitleaks:latest git /path --log-opts="-n 10" -i /path/.gitleaksignore 2>&1
 $gitleaksOk = ($LASTEXITCODE -eq 0 -or $gitleaksRun -match "no leaks found")
 Report-Step "gitleaks: 0 Credential Leaks" $gitleaksOk "Gitleaks clean (no leaks found in git history)"
 

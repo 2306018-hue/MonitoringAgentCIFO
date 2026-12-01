@@ -35,10 +35,12 @@ import {
   DialogFooter,
 } from "../../../components/ui/modal";
 import { useNotificationStore } from "../../../store/notification-store";
+import { useAuth } from "../../../hooks/use-auth";
 
 export default function ArgoCDDashboardPage() {
   const queryClient = useQueryClient();
   const addNotification = useNotificationStore((s) => s.addNotification);
+  const { isDevOps } = useAuth();
 
   // Filter States
   const [searchQuery, setSearchQuery] = React.useState<string>("");
@@ -369,17 +371,21 @@ export default function ArgoCDDashboardPage() {
                     <span>Inspect Resources</span>
                   </button>
 
-                  <button
-                    onClick={() => {
-                      setSyncModalApp(app);
-                      setSyncPrune(true);
-                      setSyncDryRun(false);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-mono font-semibold rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>Sync Application</span>
-                  </button>
+                  {isDevOps ? (
+                    <button
+                      onClick={() => {
+                        setSyncModalApp(app);
+                        setSyncPrune(true);
+                        setSyncDryRun(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-mono font-semibold rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Sync Application</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">Read-Only</span>
+                  )}
                 </div>
               </div>
             );

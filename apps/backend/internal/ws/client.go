@@ -3,6 +3,7 @@ package ws
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ type Client struct {
 	logger    *slog.Logger
 	userID    string
 	username  string
+	role      string
 	closeOnce sync.Once
 }
 
@@ -40,7 +42,22 @@ func NewClient(hub *Hub, conn *websocket.Conn, userID string, username string, l
 		logger:   logger,
 		userID:   userID,
 		username: username,
+		role:     "viewer",
 	}
+}
+
+// SetRole sets authenticated RBAC role for topic authorization.
+func (c *Client) SetRole(role string) {
+	if role != "" {
+		c.role = strings.ToLower(role)
+	}
+}
+
+func (c *Client) canSubscribe(topic string) bool {
+	if strings.HasPrefix(topic, "docker_logs:") || strings.HasPrefix(topic, "k8s_logs:") {
+		return c.role == "admin" || c.role == "devops"
+	}
+	return true
 }
 
 // Subscribed checks topic membership
@@ -117,6 +134,14 @@ func (c *Client) ReadPump() {
 		switch clientMsg.Action {
 		case ActionSubscribe:
 			if clientMsg.Topic != "" {
+				if !c.canSubscribe(clientMsg.Topic) {
+					c.logger.Warn("ws topic subscription forbidden for role",
+						slog.String("user", c.username),
+						slog.String("role", c.role),
+						slog.String("topic", clientMsg.Topic),
+					)
+					continue
+				}
 				c.hub.Subscribe(c, clientMsg.Topic)
 				c.Enqueue(NewWSMessage(TypeAck, clientMsg.Topic, map[string]string{"action": "subscribed"}))
 			}

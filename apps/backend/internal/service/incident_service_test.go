@@ -247,6 +247,11 @@ func TestIncidentService_CheckEscalations(t *testing.T) {
 
 	err := svc.CheckEscalations(ctx)
 	assert.NoError(t, err)
+	// Second immediate tick must be suppressed by escalation cooldown
+	err = svc.CheckEscalations(ctx)
+	assert.NoError(t, err)
+
+	notif.AssertNumberOfCalls(t, "Notify", 1)
 	repo.AssertExpectations(t)
 	notif.AssertExpectations(t)
 }

@@ -92,7 +92,7 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
         session_id: activeSessionId || undefined,
         message: queryText,
         provider: "google",
-        model_preference: "gemini-2.0-flash",
+        model: "gemini-2.0-flash",
       });
 
       if (response.session_id && response.session_id !== activeSessionId) {
@@ -106,30 +106,33 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
         id: response.message_id || `asst-${Date.now()}`,
         session_id: response.session_id,
         role: "assistant",
-        content: response.content,
+        content: response.reply || response.content || "",
         tool_calls: response.tool_calls?.map((tc) => ({
           id: tc.id,
+          approval_id: tc.approval_id,
           name: tc.name,
           parameters: tc.parameters,
           requires_approval: tc.requires_approval,
-          status: tc.status as any,
+          required_role: tc.required_role,
+          status: tc.status,
           result: tc.result,
         })),
-        latency_ms: 0,
-        tokens_prompt: response.input_tokens,
-        tokens_completion: response.output_tokens,
-        cost_usd: response.estimated_cost_usd,
+        latency_ms: response.latency_ms ?? 0,
+        tokens_prompt: response.input_tokens ?? 0,
+        tokens_completion: response.output_tokens ?? 0,
+        cost_usd: response.cost_usd ?? response.estimated_cost_usd ?? 0,
         created_at: new Date().toISOString(),
       };
 
       setMessages((prev) => [...prev.filter((m) => m.id !== tempUserMsg.id), tempUserMsg, asstMsg]);
     } catch (err: any) {
       console.error("Failed sending AI message", err);
+      const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
       const errMsg: AIMessage = {
         id: `err-${Date.now()}`,
         session_id: activeSessionId || "",
         role: "assistant",
-        content: `Error: ${err?.message || "Gagal menghubungi AI service."}`,
+        content: `Error: ${detail || "Gagal menghubungi AI service."}`,
         created_at: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, errMsg]);
@@ -138,11 +141,15 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
     }
   };
 
-  const handleApproveTool = async (toolCallId: string) => {
+  const handleToolAction = async (toolCallId: string, actionId: string, approved: boolean) => {
     setExecutingToolId(toolCallId);
     try {
-      const result = await aiService.approveToolCall(toolCallId);
-      // update tool call state in messages
+      const result = await aiService.approveTool({
+        session_id: activeSessionId || "",
+        tool_call_id: actionId,
+        approved,
+        reason: approved ? undefined : "Rejected from dashboard widget",
+      });
       setMessages((prev) =>
         prev.map((msg) => {
           if (!msg.tool_calls) return msg;
@@ -150,14 +157,28 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
             ...msg,
             tool_calls: msg.tool_calls.map((tc) =>
               tc.id === toolCallId
-                ? { ...tc, status: "executed", result: result.result || "Sukses dieksekusi" }
+                ? {
+                    ...tc,
+                    status: approved ? "executed" : "rejected",
+                    result: result.result || result.message || (approved ? "Sukses dieksekusi" : "Aksi ditolak"),
+                  }
                 : tc
             ),
           };
         })
       );
     } catch (err: any) {
-      alert(`Gagal mengeksekusi aksi: ${err.message}`);
+      const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message || "Unknown error";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          session_id: activeSessionId || "",
+          role: "assistant",
+          content: `Error: Gagal ${approved ? "mengeksekusi" : "menolak"} aksi (${detail}).`,
+          created_at: new Date().toISOString(),
+        },
+      ]);
     } finally {
       setExecutingToolId(null);
     }
@@ -192,7 +213,7 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
             <Bot className="w-7 h-7 text-cyan-400 animate-pulse" />
             <span className="text-xs font-bold text-[var(--text-primary)]">CIFO SRE AI Assistant Siap</span>
             <span className="text-[11px] text-[var(--text-secondary)]">
-              Ketik &quot;hai&quot; atau &quot;deploy dari gitea&quot; untuk menjalankan operasi klaster.
+              Ketik &quot;hai&quot; atau &quot;cek status docker containers&quot; untuk memeriksa infrastruktur.
             </span>
           </div>
         ) : (
@@ -221,8 +242,13 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
                   {m.tool_calls && m.tool_calls.length > 0 && (
                     <div className="mt-2.5 space-y-2 border-t border-[var(--border-subtle)] pt-2">
                       {m.tool_calls.map((tc) => {
-                        const isPending = tc.status === "pending" || tc.requires_approval;
                         const isExecuted = tc.status === "executed" || tc.status === "approved";
+                        const isRejected = tc.status === "rejected";
+                        const isPending =
+                          !isExecuted &&
+                          !isRejected &&
+                          (tc.status === "pending" || tc.status === "requires_approval" || tc.requires_approval);
+                        const actionId = tc.approval_id || tc.id;
                         return (
                           <div
                             key={tc.id}
@@ -240,29 +266,44 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
                             <div className="text-[10px] text-[var(--text-secondary)] mt-1 font-mono">
                               Params: {JSON.stringify(tc.parameters)}
                             </div>
-                            {isPending && !isExecuted && (
-                              <button
-                                onClick={() => handleApproveTool(tc.id)}
-                                disabled={executingToolId === tc.id}
-                                className="mt-2 w-full py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                {executingToolId === tc.id ? (
-                                  <>
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                    <span>Mengeksekusi...</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <CheckCircle className="w-3 h-3" />
-                                    <span>Approve &amp; Eksekusi</span>
-                                  </>
-                                )}
-                              </button>
+                            {isPending && (
+                              <div className="mt-2 flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToolAction(tc.id, actionId, false)}
+                                  disabled={executingToolId === tc.id}
+                                  className="px-2.5 py-1 rounded border border-rose-500/40 hover:bg-rose-500/15 text-rose-400 font-bold text-[11px] transition-colors cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToolAction(tc.id, actionId, true)}
+                                  disabled={executingToolId === tc.id}
+                                  className="flex-1 py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  {executingToolId === tc.id ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Mengeksekusi...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <CheckCircle className="w-3 h-3" />
+                                      <span>Approve &amp; Eksekusi</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                             )}
-                            {isExecuted && (
-                              <div className="mt-1.5 text-[10px] text-emerald-400 flex items-center gap-1">
+                            {(isExecuted || isRejected) && (
+                              <div
+                                className={`mt-1.5 text-[10px] flex items-center gap-1 ${
+                                  isRejected ? "text-rose-400" : "text-emerald-400"
+                                }`}
+                              >
                                 <CheckCircle className="w-3 h-3" />
-                                <span>{tc.result || "Aksi berhasil dieksekusi"}</span>
+                                <span>{tc.result || (isRejected ? "Aksi ditolak" : "Aksi berhasil dieksekusi")}</span>
                               </div>
                             )}
                           </div>
@@ -290,12 +331,12 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
         <div className="flex items-center gap-1.5 overflow-x-auto text-[10px] pb-1 no-scrollbar">
           <button
             type="button"
-            onClick={() => handleSend("Deploy versi terbaru dari Gitea")}
+            onClick={() => handleSend("List semua Docker containers dan statusnya")}
             disabled={isSending}
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-cyan-400 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Sparkles className="w-2.5 h-2.5 text-cyan-400" />
-            Deploy Gitea
+            Cek Docker
           </button>
           <button
             type="button"
@@ -303,7 +344,7 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
             disabled={isSending}
             className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap cursor-pointer"
           >
-            Cek Pods K3d
+            Cek Pods K8s
           </button>
           <button
             type="button"
@@ -324,7 +365,7 @@ export function AIAssistantWidget({ isLoading: isDashboardLoading = false }: { i
         >
           <input
             type="text"
-            placeholder="Ketik 'hai' atau perintahkan deploy / diagnosa..."
+            placeholder="Ketik 'hai' atau perintahkan cek pod / container / diagnosa..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={isSending}

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../../../hooks/use-auth";
+import { useAuthStore } from "../../../lib/auth";
 import {
   Shield,
   KeyRound,
@@ -25,6 +26,23 @@ export default function LoginPage() {
   const [username, setUsername] = React.useState("admin@cifo.local");
   const [password, setPassword] = React.useState("admin123");
   const [activeProfile, setActiveProfile] = React.useState<string | null>("Admin");
+  const setSSOToken = useAuthStore((s) => s.setSSOToken);
+
+  // Parse Keycloak implicit/fragment token if redirected back with #access_token=...
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (hash && hash.includes("access_token=")) {
+      const params = new URLSearchParams(hash.replace(/^#/, ""));
+      const ssoToken = params.get("access_token");
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (ssoToken) {
+        setSSOToken(ssoToken).then((ok) => {
+          if (ok) router.push("/monitoring");
+        });
+      }
+    }
+  }, [router, setSSOToken]);
 
   // If already authenticated, redirect to monitoring
   React.useEffect(() => {

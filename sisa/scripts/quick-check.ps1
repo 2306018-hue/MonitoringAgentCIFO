@@ -25,7 +25,7 @@ if ($secret -and $secret -notmatch "Error" -and $secret -notmatch "NotFound") {
 
 Write-Host "`n=== 5. PostgreSQL & Redis ===" -ForegroundColor Cyan
 docker exec cifo-postgres pg_isready -U cifo_admin -d cifo_db
-docker exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT COUNT(*) FROM roles;"
+docker exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT COUNT(*) FROM users;"
 docker exec cifo-redis redis-cli -a cifo_redis_secret ping
 
 Write-Host "`n=== 6. Observability Status ===" -ForegroundColor Cyan

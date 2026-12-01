@@ -48,6 +48,13 @@ func NewTelegramService(client integration.TelegramClient, rdb *redis.Client, lo
 	}
 }
 
+// UpdateCredentials dynamically propagates updated Telegram credentials to the underlying client.
+func (s *DefaultTelegramService) UpdateCredentials(token, chatID string) {
+	if updater, ok := s.client.(interface{ SetCredentials(string, string) }); ok {
+		updater.SetCredentials(token, chatID)
+	}
+}
+
 // FormatIncidentMessage formats markdown
 func (s *DefaultTelegramService) FormatIncidentMessage(inc *model.Incident, isEscalation bool) string {
 	sev := strings.ToUpper(inc.Severity)

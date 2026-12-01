@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cifo-monitoring/backend/pkg/apperror"
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/redis/go-redis/v9"
 )
@@ -84,38 +85,41 @@ func (rl *RateLimiter) applyLimit(c echo.Context, next echo.HandlerFunc, key str
 
 	now := time.Now().UnixNano()
 	windowStart := now - window.Nanoseconds()
-	nowMember := fmt.Sprintf("%d", now)
 
-	// execute pipeline
-	pipe := rl.redis.Pipeline()
-	pipe.ZRemRangeByScore(ctx, key, "-inf", fmt.Sprintf("%d", windowStart))
-	countCmd := pipe.ZCard(ctx, key)
-	pipe.ZAdd(ctx, key, redis.Z{Score: float64(now), Member: nowMember})
-	pipe.Expire(ctx, key, window+time.Minute)
+	// Prune expired entries and inspect active request count before recording this request.
+	checkPipe := rl.redis.Pipeline()
+	checkPipe.ZRemRangeByScore(ctx, key, "-inf", fmt.Sprintf("%d", windowStart))
+	countCmd := checkPipe.ZCard(ctx, key)
 
-	_, err := pipe.Exec(ctx)
-	if err != nil {
+	if _, err := checkPipe.Exec(ctx); err != nil {
 		if rl.logger != nil {
 			rl.logger.Debug("ratelimit redis unavailable, failing open", slog.String("error", err.Error()))
 		}
-		// fail open on error
 		return next(c)
 	}
 
 	count := int(countCmd.Val())
+	resetTime := time.Now().Add(window).Unix()
+	c.Response().Header().Set("X-RateLimit-Limit", strconv.Itoa(limit))
+	c.Response().Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetTime, 10))
+
+	if count >= limit {
+		c.Response().Header().Set("X-RateLimit-Remaining", "0")
+		return c.JSON(http.StatusTooManyRequests, apperror.ErrRateLimit)
+	}
+
+	// Record allowed request with a unique member ID so concurrent nanosecond calls never collide.
+	nowMember := fmt.Sprintf("%d:%s", now, uuid.NewString())
+	recordPipe := rl.redis.Pipeline()
+	recordPipe.ZAdd(ctx, key, redis.Z{Score: float64(now), Member: nowMember})
+	recordPipe.Expire(ctx, key, window+time.Minute)
+	_, _ = recordPipe.Exec(ctx)
+
 	remaining := limit - (count + 1)
 	if remaining < 0 {
 		remaining = 0
 	}
-
-	resetTime := time.Now().Add(window).Unix()
-	c.Response().Header().Set("X-RateLimit-Limit", strconv.Itoa(limit))
 	c.Response().Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
-	c.Response().Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetTime, 10))
-
-	if count >= limit {
-		return c.JSON(http.StatusTooManyRequests, apperror.ErrRateLimit)
-	}
 
 	return next(c)
 }

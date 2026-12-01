@@ -26,11 +26,13 @@ spec:
           imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: 3000
+              containerPort: 3001
               protocol: TCP
           env:
             - name: NODE_ENV
               value: {{ .Values.frontend.env.NODE_ENV | quote }}
+            - name: PORT
+              value: {{ .Values.frontend.env.PORT | default "3001" | quote }}
             - name: NEXT_PUBLIC_BACKEND_URL
               value: {{ .Values.frontend.env.NEXT_PUBLIC_BACKEND_URL | quote }}
             - name: NEXT_PUBLIC_WS_URL

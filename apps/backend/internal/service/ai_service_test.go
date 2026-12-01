@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -159,9 +161,111 @@ func TestProcessChat_NewSession(t *testing.T) {
 	assert.Equal(t, "executed", resp.ToolCalls[0].Status)
 }
 
+func TestProcessChat_ModelAliasFallback(t *testing.T) {
+	repo := new(mockAIRepo)
+	client := new(mockAIClient)
+	svc := NewDefaultAIService(repo, nil, client, nil, nil, nil)
+
+	userID := uuid.New()
+	reqModel := "gpt-4o-mini"
+	req := &model.AIChatRequest{
+		Message: "Check logs",
+		Model:   &reqModel,
+	}
+
+	var createdModelPref *string
+	repo.On("CreateSession", mock.Anything, mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		s := args.Get(1).(*model.AISession)
+		s.ID = uuid.New()
+		createdModelPref = s.ModelPreference
+	})
+	repo.On("GetMessagesBySession", mock.Anything, mock.Anything, 20).Return([]model.AIMessage{}, nil)
+	repo.On("CreateMessage", mock.Anything, mock.Anything).Return(nil)
+	repo.On("RecordUsage", mock.Anything, mock.Anything).Return(nil)
+
+	client.On("Chat", mock.Anything, mock.Anything, userID.String(), "Check logs", "viewer", mock.Anything).Return(&integration.AIChatClientResponse{
+		Content:          "Logs look clean",
+		ModelUsed:        "gpt-4o-mini",
+		ProviderName:     "openai",
+		InputTokens:      8,
+		OutputTokens:     4,
+		EstimatedCostUSD: 0.0001,
+	}, nil)
+
+	resp, err := svc.ProcessChat(context.Background(), userID, "viewer", req)
+	assert.NoError(t, err)
+	assert.NotNil(t, createdModelPref)
+	assert.Equal(t, "gpt-4o-mini", *createdModelPref)
+	assert.Equal(t, "gpt-4o-mini", resp.Model)
+	assert.Equal(t, "openai", resp.Provider)
+}
+
+type mockK8sServiceForAI struct {
+	mock.Mock
+}
+
+func (m *mockK8sServiceForAI) ListPods(ctx context.Context, namespace string) ([]model.PodSummary, error) {
+	args := m.Called(ctx, namespace)
+	return args.Get(0).([]model.PodSummary), args.Error(1)
+}
+func (m *mockK8sServiceForAI) GetPod(ctx context.Context, namespace string, name string) (*model.PodDetail, error) {
+	args := m.Called(ctx, namespace, name)
+	return args.Get(0).(*model.PodDetail), args.Error(1)
+}
+func (m *mockK8sServiceForAI) GetPodLogs(ctx context.Context, namespace string, name string, container string, tailLines int64) (io.ReadCloser, error) {
+	return nil, nil
+}
+func (m *mockK8sServiceForAI) ListDeployments(ctx context.Context, namespace string) ([]model.DeploymentSummary, error) {
+	args := m.Called(ctx, namespace)
+	return args.Get(0).([]model.DeploymentSummary), args.Error(1)
+}
+func (m *mockK8sServiceForAI) GetDeployment(ctx context.Context, namespace string, name string) (*model.DeploymentDetail, error) {
+	args := m.Called(ctx, namespace, name)
+	return args.Get(0).(*model.DeploymentDetail), args.Error(1)
+}
+func (m *mockK8sServiceForAI) RestartDeployment(ctx context.Context, namespace string, name string, actor string, ip string) error {
+	args := m.Called(ctx, namespace, name, actor, ip)
+	return args.Error(0)
+}
+func (m *mockK8sServiceForAI) ScaleDeployment(ctx context.Context, namespace string, name string, replicas int32, actor string, ip string) error {
+	args := m.Called(ctx, namespace, name, replicas, actor, ip)
+	return args.Error(0)
+}
+func (m *mockK8sServiceForAI) ListNodes(ctx context.Context) ([]model.NodeSummary, error) {
+	args := m.Called(ctx)
+	return args.Get(0).([]model.NodeSummary), args.Error(1)
+}
+func (m *mockK8sServiceForAI) ListServices(ctx context.Context, namespace string) ([]model.ServiceSummary, error) {
+	return nil, nil
+}
+func (m *mockK8sServiceForAI) GetClusterOverview(ctx context.Context) (*model.K8sClusterOverview, error) {
+	return nil, nil
+}
+
+type mockArgoServiceForAI struct {
+	mock.Mock
+}
+
+func (m *mockArgoServiceForAI) ListApplications(ctx context.Context, namespace string) ([]model.ArgoApplicationSummary, error) {
+	args := m.Called(ctx, namespace)
+	return args.Get(0).([]model.ArgoApplicationSummary), args.Error(1)
+}
+func (m *mockArgoServiceForAI) GetApplication(ctx context.Context, namespace string, name string) (*model.ArgoApplicationDetail, error) {
+	args := m.Called(ctx, namespace, name)
+	return args.Get(0).(*model.ArgoApplicationDetail), args.Error(1)
+}
+func (m *mockArgoServiceForAI) SyncApplication(ctx context.Context, namespace string, name string, req model.ArgoSyncRequest, actor string, ip string) error {
+	args := m.Called(ctx, namespace, name, req, actor, ip)
+	return args.Error(0)
+}
+func (m *mockArgoServiceForAI) GetOverview(ctx context.Context, namespace string) (map[string]int, error) {
+	return nil, nil
+}
+
 func TestApproveTool_Success(t *testing.T) {
 	repo := new(mockAIRepo)
-	svc := NewDefaultAIService(repo, nil, nil, nil, nil, nil)
+	k8sSvc := new(mockK8sServiceForAI)
+	svc := NewDefaultAIService(repo, nil, nil, nil, k8sSvc, nil)
 
 	approvalID := uuid.New()
 	userID := uuid.New()
@@ -177,11 +281,41 @@ func TestApproveTool_Success(t *testing.T) {
 	}
 
 	repo.On("GetActionAudit", mock.Anything, approvalID).Return(audit, nil)
+	k8sSvc.On("RestartDeployment", mock.Anything, "default", "api", userID.String(), "internal-ai-agent").Return(nil)
 	repo.On("UpdateActionAuditStatus", mock.Anything, approvalID, "approved", mock.Anything).Return(nil)
 
 	res, err := svc.ApproveTool(context.Background(), approvalID, userID, "devops")
 	assert.NoError(t, err)
 	assert.Equal(t, "approved", res.ApprovalStatus)
+	k8sSvc.AssertExpectations(t)
+}
+
+func TestApproveTool_PropagatesExecutionError(t *testing.T) {
+	repo := new(mockAIRepo)
+	k8sSvc := new(mockK8sServiceForAI)
+	svc := NewDefaultAIService(repo, nil, nil, nil, k8sSvc, nil)
+
+	approvalID := uuid.New()
+	userID := uuid.New()
+	toolName := "restart_deployment"
+
+	audit := &model.AIActionAuditLog{
+		ID:             approvalID,
+		UserID:         userID,
+		ToolName:       &toolName,
+		ToolParameters: []byte(`{"namespace":"default","deployment_name":"api"}`),
+		ApprovalStatus: "pending",
+		Timestamp:      time.Now(),
+	}
+
+	repo.On("GetActionAudit", mock.Anything, approvalID).Return(audit, nil)
+	k8sSvc.On("RestartDeployment", mock.Anything, "default", "api", userID.String(), "internal-ai-agent").Return(errors.New("k8s api unreachable"))
+	repo.On("UpdateActionAuditStatus", mock.Anything, approvalID, "failed", mock.Anything).Return(nil)
+
+	_, err := svc.ApproveTool(context.Background(), approvalID, userID, "devops")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "k8s api unreachable")
+	repo.AssertCalled(t, "UpdateActionAuditStatus", mock.Anything, approvalID, "failed", mock.Anything)
 }
 
 func TestRejectTool_Success(t *testing.T) {
@@ -203,6 +337,45 @@ func TestRejectTool_Success(t *testing.T) {
 	res, err := svc.RejectTool(context.Background(), approvalID, userID, "viewer")
 	assert.NoError(t, err)
 	assert.Equal(t, "rejected", res.ApprovalStatus)
+}
+
+func TestRejectTool_ForbiddenForOtherUser(t *testing.T) {
+	repo := new(mockAIRepo)
+	svc := NewDefaultAIService(repo, nil, nil, nil, nil, nil)
+
+	approvalID := uuid.New()
+	ownerID := uuid.New()
+	otherViewerID := uuid.New()
+
+	audit := &model.AIActionAuditLog{
+		ID:             approvalID,
+		UserID:         ownerID,
+		ApprovalStatus: "pending",
+	}
+
+	repo.On("GetActionAudit", mock.Anything, approvalID).Return(audit, nil)
+
+	_, err := svc.RejectTool(context.Background(), approvalID, otherViewerID, "viewer")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "not authorized")
+}
+
+func TestProcessChat_SessionOwnershipDenied(t *testing.T) {
+	repo := new(mockAIRepo)
+	svc := NewDefaultAIService(repo, nil, nil, nil, nil, nil)
+
+	sessID := uuid.New()
+	ownerID := uuid.New()
+	attackerID := uuid.New()
+
+	repo.On("GetSession", mock.Anything, sessID).Return(&model.AISession{ID: sessID, UserID: ownerID}, nil)
+
+	_, err := svc.ProcessChat(context.Background(), attackerID, "viewer", &model.AIChatRequest{
+		SessionID: &sessID,
+		Message:   "Inject into someone else session",
+	})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "denied")
 }
 
 func TestListSessions(t *testing.T) {
@@ -391,26 +564,40 @@ func TestExecuteReadOnlyTool_AllBranches(t *testing.T) {
 }
 
 func TestExecuteWriteTool_AllBranches(t *testing.T) {
-	svc := NewDefaultAIService(nil, nil, nil, nil, nil, nil)
+	k8sSvc := new(mockK8sServiceForAI)
+	dockerSvc := new(MockDockerService)
+	argoSvc := new(mockArgoServiceForAI)
+	svc := NewDefaultAIService(nil, nil, nil, dockerSvc, k8sSvc, argoSvc)
 	ctx := context.Background()
 
-	res1 := svc.executeWriteTool(ctx, "restart_deployment", map[string]interface{}{"namespace": "kube", "deployment_name": "core"}, "admin")
+	k8sSvc.On("RestartDeployment", mock.Anything, "kube", "core", "user-1", "10.0.0.1").Return(nil)
+	res1, err1 := svc.executeWriteTool(ctx, "restart_deployment", map[string]interface{}{"namespace": "kube", "deployment_name": "core"}, "user-1", "10.0.0.1")
+	assert.NoError(t, err1)
 	assert.Contains(t, res1, "core")
 
-	res2 := svc.executeWriteTool(ctx, "scale_deployment", map[string]interface{}{"namespace": "kube", "deployment_name": "core", "replicas": float64(3)}, "admin")
+	k8sSvc.On("ScaleDeployment", mock.Anything, "kube", "core", int32(3), "user-1", "10.0.0.1").Return(nil)
+	res2, err2 := svc.executeWriteTool(ctx, "scale_deployment", map[string]interface{}{"namespace": "kube", "deployment_name": "core", "replicas": float64(3)}, "user-1", "10.0.0.1")
+	assert.NoError(t, err2)
 	assert.Contains(t, res2, "3 replicas")
 
-	res3 := svc.executeWriteTool(ctx, "restart_container", map[string]interface{}{"container_id": "cont-1"}, "admin")
+	dockerSvc.On("RestartContainer", mock.Anything, "cont-1", "user-1", "10.0.0.1").Return(nil)
+	res3, err3 := svc.executeWriteTool(ctx, "restart_container", map[string]interface{}{"container_id": "cont-1"}, "user-1", "10.0.0.1")
+	assert.NoError(t, err3)
 	assert.Contains(t, res3, "cont-1")
 
-	res4 := svc.executeWriteTool(ctx, "stop_container", map[string]interface{}{"container_id": "cont-2"}, "admin")
+	dockerSvc.On("StopContainer", mock.Anything, "cont-2", "user-1", "10.0.0.1").Return(nil)
+	res4, err4 := svc.executeWriteTool(ctx, "stop_container", map[string]interface{}{"container_id": "cont-2"}, "user-1", "10.0.0.1")
+	assert.NoError(t, err4)
 	assert.Contains(t, res4, "cont-2")
 
-	res5 := svc.executeWriteTool(ctx, "sync_argocd_app", map[string]interface{}{"app_name": "app-1", "prune": true}, "admin")
+	argoSvc.On("SyncApplication", mock.Anything, "argocd", "app-1", model.ArgoSyncRequest{Prune: true}, "user-1", "10.0.0.1").Return(nil)
+	res5, err5 := svc.executeWriteTool(ctx, "sync_argocd_app", map[string]interface{}{"app_name": "app-1", "prune": true}, "user-1", "10.0.0.1")
+	assert.NoError(t, err5)
 	assert.Contains(t, res5, "app-1")
 
-	resDefault := svc.executeWriteTool(ctx, "unknown_write", nil, "admin")
-	assert.Contains(t, resDefault, "unknown_write")
+	_, errDefault := svc.executeWriteTool(ctx, "unknown_write", nil, "user-1", "10.0.0.1")
+	assert.Error(t, errDefault)
+	assert.Contains(t, errDefault.Error(), "unknown_write")
 }
 
 func TestSha256Hex(t *testing.T) {

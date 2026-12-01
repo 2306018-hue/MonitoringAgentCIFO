@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -136,7 +137,8 @@ func main() {
 		}
 	}
 
-	monitoringService := service.NewMonitoringService(dockerService, k8sService, appLogger)
+	vmClient := integration.NewHTTPVictoriaMetricsClient(cfg.VictoriaMetricsURL)
+	monitoringService := service.NewMonitoringServiceWithVM(dockerService, k8sService, vmClient, appLogger)
 
 	// init telegram & incident services
 	telegramClient := integration.NewTelegramClient(cfg.TelegramToken, cfg.TelegramChatID, appLogger)
@@ -149,6 +151,7 @@ func main() {
 	wsStreamer := ws.NewStreamer(wsHub, dockerClient, k8sClient, appLogger)
 	wsStreamer.Start(ctx)
 	wsHandler := handler.NewWebSocketHandler(wsHub, authService, appLogger)
+	wsHandler.SetAllowedOrigins(cfg.AllowedOrigins)
 
 	notificationService := service.NewNotificationService(telegramService, wsHub, incidentRepo, appLogger)
 	incidentService := service.NewIncidentService(incidentRepo, auditRepo, notificationService, appLogger)
@@ -170,7 +173,9 @@ func main() {
 
 	// init handlers
 	healthHandler := handler.NewHealthHandler(dbPool, redisClient, cfg.DockerHost)
+	healthHandler.SetSubsystemChecks(k8sService != nil, argoService != nil, cfg.AIServiceURL, cfg.VictoriaMetricsURL)
 	metrics := handler.NewMetrics(dbPool)
+	wsHub.SetConnectionMetricsHook(metrics.SetActiveWebsocketConns)
 	rateLimiter := middleware.NewRateLimiter(redisClient, appLogger)
 	authHandler := handler.NewAuthHandler(authService, userRepo, auditRepo)
 	dockerHandler := handler.NewDockerHandler(dockerService)
@@ -178,6 +183,7 @@ func main() {
 	k8sHandler := handler.NewKubernetesHandler(k8sService)
 	argoHandler := handler.NewArgoCDHandler(argoService)
 	incidentHandler := handler.NewIncidentHandler(incidentService)
+	incidentHandler.SetWebhookSecret(cfg.AlertmanagerSecret)
 
 	// init ai engine
 	aiRepo := repository.NewPostgresAIRepository(dbPool)
@@ -185,8 +191,18 @@ func main() {
 	aiService := service.NewDefaultAIService(aiRepo, incidentRepo, aiClient, dockerService, k8sService, argoService)
 	aiHandler := handler.NewAIHandler(aiService)
 
-	// init settings engine
+	// init settings engine and sync persisted telegram credentials if present
 	settingsRepo := repository.NewSettingsRepository(dbPool)
+	if dbNotif, sErr := settingsRepo.GetNotificationSettings(ctx); sErr == nil && dbNotif != nil {
+		token := strings.TrimSpace(dbNotif.TelegramBotTokenRef)
+		chatID := strings.TrimSpace(dbNotif.TelegramChatID)
+		if !strings.HasPrefix(token, "vault:") && token != "" {
+			telegramService.UpdateCredentials(token, "")
+		}
+		if chatID != "" && chatID != "-100123456789" {
+			telegramService.UpdateCredentials("", chatID)
+		}
+	}
 	settingsService := service.NewSettingsService(settingsRepo, userRepo, auditRepo, telegramService, appLogger)
 	settingsHandler := handler.NewSettingsHandler(settingsService)
 
@@ -194,6 +210,7 @@ func main() {
 	e.Use(middleware.SecurityHeaders())
 	e.Use(middleware.TracerMiddleware(cfg.OTelServiceName))
 	e.Use(middleware.RequestLogger(appLogger))
+	e.Use(metrics.Middleware())
 	e.Use(middleware.Recover(appLogger))
 	e.Use(middleware.CORS(cfg.AllowedOrigins))
 	rateLimitCount := 100
@@ -238,8 +255,8 @@ func main() {
 	dockerGroup.GET("/networks", dockerHandler.ListNetworks)
 	dockerGroup.GET("/system", dockerHandler.GetSystemInfo)
 
-	// register kubernetes routes
-	k8sGroup := api.Group("/kubernetes", middleware.RequireAuth(authService))
+	// register kubernetes routes (guarded against nil client/service at startup)
+	k8sGroup := api.Group("/kubernetes", middleware.RequireAuth(authService), requireServiceAvailable(k8sService != nil, "kubernetes"))
 	k8sGroup.GET("/pods", k8sHandler.ListPods)
 	k8sGroup.GET("/pods/:namespace/:name", k8sHandler.GetPod)
 	k8sGroup.GET("/pods/:namespace/:name/logs", k8sHandler.GetPodLogs)
@@ -252,8 +269,8 @@ func main() {
 	k8sGroup.GET("/services", k8sHandler.ListServices)
 	k8sGroup.GET("/overview", k8sHandler.GetClusterOverview)
 
-	// register argocd routes
-	argoGroup := api.Group("/argocd", middleware.RequireAuth(authService))
+	// register argocd routes (guarded against nil client/service at startup)
+	argoGroup := api.Group("/argocd", middleware.RequireAuth(authService), requireServiceAvailable(argoService != nil, "argocd"))
 	argoGroup.GET("/applications", argoHandler.ListApplications)
 	argoGroup.GET("/applications/:name", argoHandler.GetApplication)
 	argoGroup.GET("/applications/:name/history", argoHandler.GetApplicationHistory)
@@ -262,6 +279,7 @@ func main() {
 
 	// register monitoring routes
 	monitoringGroup := api.Group("/monitoring", middleware.RequireAuth(authService))
+	monitoringGroup.GET("/health", healthHandler.SystemHealth)
 	monitoringGroup.GET("/stats", monitoringHandler.GetStats)
 	monitoringGroup.GET("/metrics/cpu", monitoringHandler.GetCPUMetrics)
 	monitoringGroup.GET("/metrics/memory", monitoringHandler.GetMemoryMetrics)
@@ -275,7 +293,7 @@ func main() {
 	incidentGroup.POST("/:id/acknowledge", incidentHandler.AcknowledgeIncident, middleware.RequireRole(authService, "devops"))
 	incidentGroup.POST("/:id/resolve", incidentHandler.ResolveIncident, middleware.RequireRole(authService, "devops"))
 	incidentGroup.POST("/:id/close", incidentHandler.CloseIncident, middleware.RequireRole(authService, "admin"))
-	incidentGroup.POST("/:id/rca", aiHandler.HandleGenerateRCA)
+	incidentGroup.POST("/:id/rca", aiHandler.HandleGenerateRCA, middleware.RequireRole(authService, "devops"))
 
 	// register ai routes
 	aiGroup := api.Group("/ai", middleware.RequireAuth(authService))
@@ -344,4 +362,20 @@ func findMigrationsDir() string {
 	}
 
 	return "migrations"
+}
+
+func requireServiceAvailable(ready bool, name string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if !ready {
+				return c.JSON(http.StatusServiceUnavailable, middleware.ProblemDetail{
+					Title:    "Service Unavailable",
+					Status:   http.StatusServiceUnavailable,
+					Detail:   fmt.Sprintf("%s integration client is not connected in this environment", name),
+					Instance: c.Request().RequestURI,
+				})
+			}
+			return next(c)
+		}
+	}
 }

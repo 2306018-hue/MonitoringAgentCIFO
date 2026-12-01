@@ -45,10 +45,16 @@ class CircuitBreaker:
         self.last_state_change = time.time()
 
     def record_failure(self) -> None:
-        # record failure occurrence
+        # record failure occurrence; a failure in HALF_OPEN immediately re-opens the circuit
         now = time.time()
+        if self.state == CircuitState.HALF_OPEN:
+            self.state = CircuitState.OPEN
+            self.last_state_change = now
+            return
+
+        effective_window = max(self.window_seconds, self.recovery_time_seconds)
         self.failure_timestamps = [
-            t for t in self.failure_timestamps if now - t <= self.window_seconds
+            t for t in self.failure_timestamps if now - t <= effective_window
         ]
         self.failure_timestamps.append(now)
 

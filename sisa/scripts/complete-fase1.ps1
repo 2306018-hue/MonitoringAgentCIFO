@@ -61,7 +61,7 @@ Write-Host "`n[5/6] Verifying Data Services (PostgreSQL & Redis)..." -Foreground
 $pgReady = docker exec cifo-postgres pg_isready -U cifo_admin -d cifo_db
 Write-Host "  PostgreSQL: $pgReady" -ForegroundColor Green
 
-$pgSeed = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT COUNT(*) FROM roles;" 2>&1
+$pgSeed = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT COUNT(*) FROM users;" 2>&1
 Write-Host "  PostgreSQL Seed Check:" -ForegroundColor Green
 Write-Host "  $pgSeed"
 

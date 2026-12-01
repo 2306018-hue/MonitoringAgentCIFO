@@ -59,7 +59,7 @@ export default function IncidentsPage() {
       queryClient.invalidateQueries({ queryKey: ["incident-detail", incidentId] });
       queryClient.invalidateQueries({ queryKey: ["incidents"] });
     } catch (err: any) {
-      setActionError(err?.response?.data?.message || err?.message || "Failed to generate AI RCA");
+      setActionError(err?.response?.data?.detail || err?.response?.data?.message || err?.message || "Failed to generate AI RCA");
     } finally {
       setIsAnalyzingRCA(false);
     }
@@ -117,7 +117,7 @@ export default function IncidentsPage() {
       }
     },
     onError: (err: any) => {
-      setActionError(err.response?.data?.message || err.message || "Failed to acknowledge incident");
+      setActionError(err.response?.data?.detail || err.response?.data?.message || err.message || "Failed to acknowledge incident");
     },
   });
 
@@ -132,7 +132,7 @@ export default function IncidentsPage() {
       }
     },
     onError: (err: any) => {
-      setActionError(err.response?.data?.message || err.message || "Failed to resolve incident");
+      setActionError(err.response?.data?.detail || err.response?.data?.message || err.message || "Failed to resolve incident");
     },
   });
 
@@ -147,7 +147,7 @@ export default function IncidentsPage() {
       }
     },
     onError: (err: any) => {
-      setActionError(err.response?.data?.message || err.message || "Failed to close incident");
+      setActionError(err.response?.data?.detail || err.response?.data?.message || err.message || "Failed to close incident");
     },
   });
 

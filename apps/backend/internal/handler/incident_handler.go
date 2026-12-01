@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/cifo-monitoring/backend/internal/middleware"
 	"github.com/cifo-monitoring/backend/internal/model"
@@ -13,6 +15,7 @@ import (
 // IncidentHandler handles incident endpoints
 type IncidentHandler struct {
 	incidentService service.IncidentService
+	webhookSecret   string
 }
 
 // NewIncidentHandler creates handler
@@ -20,8 +23,31 @@ func NewIncidentHandler(svc service.IncidentService) *IncidentHandler {
 	return &IncidentHandler{incidentService: svc}
 }
 
+// SetWebhookSecret configures an optional shared secret for Alertmanager webhook requests.
+func (h *IncidentHandler) SetWebhookSecret(secret string) {
+	h.webhookSecret = strings.TrimSpace(secret)
+}
+
 // HandleAlertmanagerWebhook receives alertmanager webhook
 func (h *IncidentHandler) HandleAlertmanagerWebhook(c echo.Context) error {
+	if h.webhookSecret != "" {
+		provided := strings.TrimSpace(c.Request().Header.Get("X-Webhook-Secret"))
+		if provided == "" {
+			authHdr := c.Request().Header.Get(echo.HeaderAuthorization)
+			if strings.HasPrefix(authHdr, "Bearer ") {
+				provided = strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(h.webhookSecret)) != 1 {
+			return c.JSON(http.StatusUnauthorized, middleware.ProblemDetail{
+				Title:    "Unauthorized",
+				Status:   http.StatusUnauthorized,
+				Detail:   "invalid or missing alertmanager webhook secret",
+				Instance: c.Request().RequestURI,
+			})
+		}
+	}
+
 	var payload model.AlertmanagerWebhookPayload
 	if err := c.Bind(&payload); err != nil {
 		return c.JSON(http.StatusBadRequest, middleware.ProblemDetail{

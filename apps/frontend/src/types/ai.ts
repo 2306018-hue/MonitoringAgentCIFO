@@ -11,13 +11,21 @@ export interface ModelInfo {
   output_cost_per_1k?: number;
 }
 
-export type ToolApprovalStatus = "pending" | "approved" | "rejected" | "auto_approved" | "executed";
+export type ToolApprovalStatus =
+  | "pending"
+  | "requires_approval"
+  | "approved"
+  | "rejected"
+  | "auto_approved"
+  | "executed";
 
 export interface ToolCallInfo {
   id: string;
+  approval_id?: string;
   name: string;
   parameters: Record<string, any>;
   requires_approval: boolean;
+  required_role?: string;
   status: ToolApprovalStatus;
   result?: string;
   execution_time_ms?: number;
@@ -40,10 +48,13 @@ export interface AISession {
   id: string;
   user_id: string;
   title: string;
-  provider: string;
-  model: string;
+  status?: string;
+  provider?: string;
+  model?: string;
+  model_preference?: string;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
+  last_activity_at?: string;
   messages?: AIMessage[];
 }
 
@@ -52,6 +63,7 @@ export interface AIChatRequest {
   message: string;
   provider?: string;
   model?: string;
+  model_preference?: string;
   context?: Record<string, any>;
 }
 
@@ -59,13 +71,20 @@ export interface AIChatResponse {
   session_id: string;
   message_id: string;
   reply: string;
+  content?: string;
   provider: string;
+  provider_name?: string;
   model: string;
+  model_used?: string;
   tool_calls?: ToolCallInfo[];
   requires_approval?: boolean;
   pending_tool_call?: ToolCallInfo;
   latency_ms: number;
+  input_tokens?: number;
+  output_tokens?: number;
   cost_usd: number;
+  estimated_cost_usd?: number;
+  security_flag?: string;
 }
 
 export interface ToolApprovalRequest {
@@ -76,11 +95,17 @@ export interface ToolApprovalRequest {
 }
 
 export interface AIUsageStats {
-  total_sessions: number;
-  total_messages: number;
+  total_sessions?: number;
+  total_messages?: number;
   total_tokens: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
   total_cost_usd: number;
+  request_count?: number;
+  total_calls?: number;
+  active_model?: string;
   provider_breakdown?: Record<string, number>;
+  model_breakdown?: Record<string, number>;
 }
 
 export interface RCAResponse {

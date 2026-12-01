@@ -153,7 +153,8 @@ try {
 
 # 11. Verify Audit Logs in Database
 Write-Host "`n--- 10. Verifying Audit Trail in Database ---" -ForegroundColor Yellow
-$auditOutput = & powershell -ExecutionPolicy Bypass -File "d:\agent v2\scripts\docker-helper.ps1" exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT action, actor_id, resource_type, result, timestamp FROM audit_log ORDER BY timestamp DESC LIMIT 10;"
+$helperPath = Join-Path $PSScriptRoot "docker-helper.ps1"
+$auditOutput = & powershell -ExecutionPolicy Bypass -File $helperPath exec cifo-postgres psql -U cifo_admin -d cifo_db -c "SELECT action, actor_id, resource_type, result, timestamp FROM audit_log ORDER BY timestamp DESC LIMIT 10;"
 Write-Host $auditOutput -ForegroundColor Gray
 
 if ($auditOutput -match "SETTINGS_UPDATE" -and $auditOutput -match "USER_ROLE_CHANGE" -and $auditOutput -match "USER_DEACTIVATION" -and $auditOutput -match "TELEGRAM_TEST_ALERT") {

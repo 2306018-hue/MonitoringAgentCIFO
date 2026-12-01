@@ -32,7 +32,7 @@ backend:
       cpu: 500m
       memory: 1Gi
   env:
-    ENVIRONMENT: "production"
+    APP_ENV: "production"
     LOG_LEVEL: "INFO"
 
 aiService:
@@ -67,7 +67,7 @@ ingress:
         - path: /
           pathType: Prefix
           service: frontend
-          port: 3000
+          port: 3001
   tls:
     - secretName: cifo-prod-tls
       hosts:

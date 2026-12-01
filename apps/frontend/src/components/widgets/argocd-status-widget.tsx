@@ -88,7 +88,7 @@ export function ArgoCDStatusWidget() {
       {/* Footer Link */}
       <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between">
         <span className="text-[11px] font-mono text-[var(--text-muted)]">
-          Sync Engine: Active on K3d
+          {total > 0 ? `Sync Engine: Active (${synced}/${total} Synced)` : "Sync Engine: No ArgoCD Apps"}
         </span>
         <Link
           href="/argocd"

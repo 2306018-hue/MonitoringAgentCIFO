@@ -4,8 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/cifo-monitoring/backend/internal/integration"
 	"github.com/cifo-monitoring/backend/internal/model"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/mem"
@@ -30,7 +33,12 @@ type MonitoringService interface {
 type monitoringServiceImpl struct {
 	dockerService DockerService
 	k8sService    KubernetesService
+	vmClient      integration.VictoriaMetricsClient
 	logger        *slog.Logger
+	mu            sync.Mutex
+	cpuHistory    []TimeSeriesPoint
+	memHistory    []TimeSeriesPoint
+	netHistory    []TimeSeriesPoint
 }
 
 // NewMonitoringService creates monitoring service
@@ -39,11 +47,48 @@ func NewMonitoringService(
 	k8sService KubernetesService,
 	logger *slog.Logger,
 ) MonitoringService {
+	return NewMonitoringServiceWithVM(dockerService, k8sService, nil, logger)
+}
+
+// NewMonitoringServiceWithVM creates monitoring service backed by VictoriaMetrics for historical queries.
+func NewMonitoringServiceWithVM(
+	dockerService DockerService,
+	k8sService KubernetesService,
+	vmClient integration.VictoriaMetricsClient,
+	logger *slog.Logger,
+) MonitoringService {
 	return &monitoringServiceImpl{
 		dockerService: dockerService,
 		k8sService:    k8sService,
+		vmClient:      vmClient,
 		logger:        logger,
 	}
+}
+
+func resolveTimeRange(timeRange string) (time.Duration, time.Duration, string) {
+	switch strings.ToLower(strings.TrimSpace(timeRange)) {
+	case "15m":
+		return 15 * time.Minute, 1 * time.Minute, "15:04"
+	case "6h":
+		return 6 * time.Hour, 15 * time.Minute, "15:04"
+	case "24h":
+		return 24 * time.Hour, 1 * time.Hour, "15:04"
+	case "7d":
+		return 7 * 24 * time.Hour, 6 * time.Hour, "01/02 15h"
+	default:
+		return 1 * time.Hour, 5 * time.Minute, "15:04"
+	}
+}
+
+func appendSample(buf []TimeSeriesPoint, pt TimeSeriesPoint) []TimeSeriesPoint {
+	const maxSamples = 60
+	buf = append(buf, pt)
+	if len(buf) > maxSamples {
+		buf = buf[len(buf)-maxSamples:]
+	}
+	out := make([]TimeSeriesPoint, len(buf))
+	copy(out, buf)
+	return out
 }
 
 // GetDashboardStats computes live KPI statistics
@@ -90,13 +135,9 @@ func (s *monitoringServiceImpl) GetDashboardStats(ctx context.Context) (model.Da
 		totalRAM = vmem.Total
 		usedRAM = vmem.Used
 		ramPercent = math.Round(vmem.UsedPercent*10) / 10
-	} else if totalRAM > 0 {
-		usedRAM = uint64(float64(totalRAM) * 0.25)
-		ramPercent = 25.0
 	} else {
-		totalRAM = 16 * 1024 * 1024 * 1024
-		usedRAM = 4 * 1024 * 1024 * 1024
-		ramPercent = 25.0
+		usedRAM = 0
+		ramPercent = 0
 	}
 
 	// replicas count
@@ -129,85 +170,152 @@ func (s *monitoringServiceImpl) GetDashboardStats(ctx context.Context) (model.Da
 	}, nil
 }
 
-// GetCPUMetrics returns real time-series CPU data
+// GetCPUMetrics returns time-series CPU and RAM utilization from VictoriaMetrics or live host samples.
 func (s *monitoringServiceImpl) GetCPUMetrics(ctx context.Context, timeRange string) ([]TimeSeriesPoint, error) {
 	now := time.Now()
-	points := make([]TimeSeriesPoint, 8)
+	if s.vmClient != nil {
+		dur, step, tsFmt := resolveTimeRange(timeRange)
+		start := now.Add(-dur)
+		cpuSamples, err := s.vmClient.QueryRange(
+			ctx,
+			`100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100)`,
+			start, now, step,
+		)
+		if err == nil && len(cpuSamples) > 0 {
+			ramSamples, _ := s.vmClient.QueryRange(
+				ctx,
+				`(1 - (sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes))) * 100`,
+				start, now, step,
+			)
+			ramByTS := make(map[int64]float64, len(ramSamples))
+			for _, rs := range ramSamples {
+				ramByTS[rs.Timestamp.Unix()] = math.Round(rs.Value*10) / 10
+			}
+			points := make([]TimeSeriesPoint, 0, len(cpuSamples))
+			for _, cs := range cpuSamples {
+				points = append(points, TimeSeriesPoint{
+					Timestamp: cs.Timestamp.Format(tsFmt),
+					Value:     math.Round(cs.Value*10) / 10,
+					Secondary: ramByTS[cs.Timestamp.Unix()],
+				})
+			}
+			return points, nil
+		}
+	}
 
-	// query current cpu percentage
-	cpuPercents, err := cpu.PercentWithContext(ctx, 200*time.Millisecond, false)
-	curCPU := 15.0
-	if err == nil && len(cpuPercents) > 0 {
+	curCPU := 0.0
+	if cpuPercents, err := cpu.PercentWithContext(ctx, 200*time.Millisecond, false); err == nil && len(cpuPercents) > 0 {
 		curCPU = cpuPercents[0]
 	}
 
-	// query current ram percentage
-	curRAM := 40.0
-	vmem, err := mem.VirtualMemoryWithContext(ctx)
-	if err == nil && vmem != nil {
+	curRAM := 0.0
+	if vmem, err := mem.VirtualMemoryWithContext(ctx); err == nil && vmem != nil {
 		curRAM = vmem.UsedPercent
 	}
 
-	for i := 7; i >= 0; i-- {
-		t := now.Add(-time.Duration(i*5) * time.Minute)
-		sampleCPU := curCPU
-		sampleRAM := curRAM
-		if i > 0 {
-			// variation anchored to real metrics
-			sampleCPU = math.Max(2.0, math.Min(98.0, curCPU+float64(i%3)-1.0))
-			sampleRAM = math.Max(5.0, math.Min(98.0, curRAM+float64((i*2)%5)-2.0))
-		}
-
-		points[7-i] = TimeSeriesPoint{
-			Timestamp: t.Format("15:04"),
-			Value:     math.Round(sampleCPU*10) / 10,
-			Secondary: math.Round(sampleRAM*10) / 10,
-		}
+	pt := TimeSeriesPoint{
+		Timestamp: now.Format("15:04:05"),
+		Value:     math.Round(curCPU*10) / 10,
+		Secondary: math.Round(curRAM*10) / 10,
 	}
-	return points, nil
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cpuHistory = appendSample(s.cpuHistory, pt)
+	out := make([]TimeSeriesPoint, len(s.cpuHistory))
+	copy(out, s.cpuHistory)
+	return out, nil
 }
 
-// GetMemoryMetrics returns real memory time-series
+// GetMemoryMetrics returns time-series memory utilization from VictoriaMetrics or live host samples.
 func (s *monitoringServiceImpl) GetMemoryMetrics(ctx context.Context, timeRange string) ([]TimeSeriesPoint, error) {
 	now := time.Now()
-	points := make([]TimeSeriesPoint, 8)
+	if s.vmClient != nil {
+		dur, step, tsFmt := resolveTimeRange(timeRange)
+		start := now.Add(-dur)
+		memPctSamples, err := s.vmClient.QueryRange(
+			ctx,
+			`(1 - (sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes))) * 100`,
+			start, now, step,
+		)
+		if err == nil && len(memPctSamples) > 0 {
+			usedSamples, _ := s.vmClient.QueryRange(
+				ctx,
+				`(sum(node_memory_MemTotal_bytes) - sum(node_memory_MemAvailable_bytes)) / (1024 * 1024 * 1024)`,
+				start, now, step,
+			)
+			usedByTS := make(map[int64]float64, len(usedSamples))
+			for _, us := range usedSamples {
+				usedByTS[us.Timestamp.Unix()] = math.Round(us.Value*100) / 100
+			}
+			points := make([]TimeSeriesPoint, 0, len(memPctSamples))
+			for _, ms := range memPctSamples {
+				points = append(points, TimeSeriesPoint{
+					Timestamp: ms.Timestamp.Format(tsFmt),
+					Value:     math.Round(ms.Value*10) / 10,
+					Secondary: usedByTS[ms.Timestamp.Unix()],
+				})
+			}
+			return points, nil
+		}
+	}
 
-	vmem, err := mem.VirtualMemoryWithContext(ctx)
-	ramPercent := 40.0
-	usedGB := 6.0
-	if err == nil && vmem != nil {
+	ramPercent := 0.0
+	usedGB := 0.0
+	if vmem, err := mem.VirtualMemoryWithContext(ctx); err == nil && vmem != nil {
 		ramPercent = vmem.UsedPercent
 		usedGB = float64(vmem.Used) / (1024 * 1024 * 1024)
 	}
 
-	for i := 7; i >= 0; i-- {
-		t := now.Add(-time.Duration(i*5) * time.Minute)
-		samplePct := ramPercent
-		sampleGB := usedGB
-		if i > 0 {
-			// historical points from baseline
-			samplePct = math.Max(5.0, math.Min(98.0, ramPercent+float64(i%2)*0.5-0.25))
-			sampleGB = math.Max(1.0, usedGB+float64(i%3)*0.1-0.1)
-		}
-
-		points[7-i] = TimeSeriesPoint{
-			Timestamp: t.Format("15:04"),
-			Value:     math.Round(samplePct*10) / 10,
-			Secondary: math.Round(sampleGB*100) / 100,
-		}
+	pt := TimeSeriesPoint{
+		Timestamp: now.Format("15:04:05"),
+		Value:     math.Round(ramPercent*10) / 10,
+		Secondary: math.Round(usedGB*100) / 100,
 	}
-	return points, nil
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.memHistory = appendSample(s.memHistory, pt)
+	out := make([]TimeSeriesPoint, len(s.memHistory))
+	copy(out, s.memHistory)
+	return out, nil
 }
 
-// GetNetworkMetrics returns real network I/O throughput series
+// GetNetworkMetrics returns time-series network I/O throughput from VictoriaMetrics or live host counters.
 func (s *monitoringServiceImpl) GetNetworkMetrics(ctx context.Context, timeRange string) ([]TimeSeriesPoint, error) {
 	now := time.Now()
-	points := make([]TimeSeriesPoint, 8)
+	if s.vmClient != nil {
+		dur, step, tsFmt := resolveTimeRange(timeRange)
+		start := now.Add(-dur)
+		rxSamples, err := s.vmClient.QueryRange(
+			ctx,
+			`sum(rate(node_network_receive_bytes_total{device!="lo"}[2m])) / (1024 * 1024)`,
+			start, now, step,
+		)
+		if err == nil && len(rxSamples) > 0 {
+			txSamples, _ := s.vmClient.QueryRange(
+				ctx,
+				`sum(rate(node_network_transmit_bytes_total{device!="lo"}[2m])) / (1024 * 1024)`,
+				start, now, step,
+			)
+			txByTS := make(map[int64]float64, len(txSamples))
+			for _, ts := range txSamples {
+				txByTS[ts.Timestamp.Unix()] = math.Round(ts.Value*100) / 100
+			}
+			points := make([]TimeSeriesPoint, 0, len(rxSamples))
+			for _, rs := range rxSamples {
+				points = append(points, TimeSeriesPoint{
+					Timestamp: rs.Timestamp.Format(tsFmt),
+					Value:     math.Round(rs.Value*100) / 100,
+					Secondary: txByTS[rs.Timestamp.Unix()],
+				})
+			}
+			return points, nil
+		}
+	}
 
-	rxMB := 0.05
-	txMB := 0.02
-
-	// query host network counters with 100ms delta for real MB/s throughput
+	rxMB := 0.0
+	txMB := 0.0
 	netStats1, err1 := net.IOCountersWithContext(ctx, false)
 	time.Sleep(100 * time.Millisecond)
 	netStats2, err2 := net.IOCountersWithContext(ctx, false)
@@ -220,25 +328,20 @@ func (s *monitoringServiceImpl) GetNetworkMetrics(ctx context.Context, timeRange
 		if netStats2[0].BytesSent >= netStats1[0].BytesSent {
 			txDelta = netStats2[0].BytesSent - netStats1[0].BytesSent
 		}
-		// 100ms * 10 = bytes/sec, convert to MB/s
 		rxMB = (float64(rxDelta) * 10.0) / (1024.0 * 1024.0)
 		txMB = (float64(txDelta) * 10.0) / (1024.0 * 1024.0)
 	}
 
-	for i := 7; i >= 0; i-- {
-		t := now.Add(-time.Duration(i*5) * time.Minute)
-		sampleRx := rxMB
-		sampleTx := txMB
-		if i > 0 {
-			sampleRx = math.Max(0.01, rxMB+float64(i%3)*0.02-0.01)
-			sampleTx = math.Max(0.01, txMB+float64(i%2)*0.01-0.005)
-		}
-
-		points[7-i] = TimeSeriesPoint{
-			Timestamp: t.Format("15:04"),
-			Value:     math.Round(sampleRx*100) / 100,
-			Secondary: math.Round(sampleTx*100) / 100,
-		}
+	pt := TimeSeriesPoint{
+		Timestamp: now.Format("15:04:05"),
+		Value:     math.Round(rxMB*100) / 100,
+		Secondary: math.Round(txMB*100) / 100,
 	}
-	return points, nil
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.netHistory = appendSample(s.netHistory, pt)
+	out := make([]TimeSeriesPoint, len(s.netHistory))
+	copy(out, s.netHistory)
+	return out, nil
 }

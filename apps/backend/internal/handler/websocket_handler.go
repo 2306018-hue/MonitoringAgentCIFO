@@ -3,6 +3,7 @@ package handler
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/cifo-monitoring/backend/internal/service"
 	"github.com/cifo-monitoring/backend/internal/ws"
@@ -12,26 +13,48 @@ import (
 
 // WebSocketHandler manages ws connections
 type WebSocketHandler struct {
-	hub         *ws.Hub
-	authService *service.AuthService
-	logger      *slog.Logger
-	upgrader    websocket.Upgrader
+	hub            *ws.Hub
+	authService    *service.AuthService
+	logger         *slog.Logger
+	allowedOrigins []string
+	upgrader       websocket.Upgrader
 }
 
 // NewWebSocketHandler creates handler instance
 func NewWebSocketHandler(hub *ws.Hub, authService *service.AuthService, logger *slog.Logger) *WebSocketHandler {
-	return &WebSocketHandler{
+	h := &WebSocketHandler{
 		hub:         hub,
 		authService: authService,
 		logger:      logger,
-		upgrader: websocket.Upgrader{
-			ReadBufferSize:  1024,
-			WriteBufferSize: 1024,
-			CheckOrigin: func(r *http.Request) bool {
-				return true
-			},
-		},
 	}
+	h.upgrader = websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+		CheckOrigin:     h.checkOrigin,
+	}
+	return h
+}
+
+// SetAllowedOrigins configures allowed WebSocket browser origins.
+func (h *WebSocketHandler) SetAllowedOrigins(origins []string) {
+	h.allowedOrigins = origins
+}
+
+func (h *WebSocketHandler) checkOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Allow non-browser / CLI WebSocket clients authenticated by JWT.
+		return true
+	}
+	if len(h.allowedOrigins) == 0 {
+		return strings.Contains(origin, "localhost") || strings.Contains(origin, "127.0.0.1")
+	}
+	for _, allowed := range h.allowedOrigins {
+		if strings.EqualFold(strings.TrimRight(origin, "/"), strings.TrimRight(allowed, "/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // HandleWebSocket upgrades and handles ws
@@ -58,7 +81,9 @@ func (h *WebSocketHandler) HandleWebSocket(c echo.Context) error {
 		username = claims.Name
 	}
 
+	role := h.authService.ExtractRole(claims)
 	client := ws.NewClient(h.hub, conn, userID, username, h.logger)
+	client.SetRole(role)
 	h.hub.Register(client)
 
 	// start pumps

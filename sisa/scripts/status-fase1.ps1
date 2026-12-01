@@ -10,9 +10,9 @@ Write-Host "==========================================================" -Foregro
 # 1. PostgreSQL
 Write-Host "`n[1/10] PostgreSQL 16:" -ForegroundColor Yellow
 $pg = docker exec cifo-postgres pg_isready -U cifo_admin -d cifo_db 2>&1
-$roles = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -t -c "SELECT COUNT(*) FROM roles;" 2>&1
+$users = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -t -c "SELECT COUNT(*) FROM users;" 2>&1
 Write-Host "  pg_isready : $pg"
-Write-Host "  Roles Count: $($roles.Trim()) (Expected >= 3)"
+Write-Host "  Users Count: $($users.Trim()) (Expected >= 1)"
 
 # 2. Redis
 Write-Host "`n[2/10] Redis 7:" -ForegroundColor Yellow

@@ -41,7 +41,7 @@ export default function MonitoringPage() {
         <StatCard
           value={stats ? stats.total_replicas : 0}
           label="Total Replika"
-          sublabel="K3d &amp; Docker Swarm"
+          sublabel="Docker &amp; Kubernetes"
           color="cyan"
           accentTop="cyan"
           isLoading={isLoading}

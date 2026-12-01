@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cifo-monitoring/backend/internal/model"
+	"github.com/cifo-monitoring/backend/pkg/apperror"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
@@ -215,5 +216,29 @@ func TestHandleDeleteSession_Success(t *testing.T) {
 	err := h.HandleDeleteSession(c)
 	assert.NoError(t, err)
 	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHandleGetSessionMessages_Forbidden(t *testing.T) {
+	e := echo.New()
+	svc := new(mockAIService)
+	h := NewAIHandler(svc)
+
+	userID := uuid.New()
+	sessID := uuid.New()
+
+	svc.On("GetSessionMessages", mock.Anything, sessID, userID).Return([]model.AIMessage(nil), apperror.NewForbidden("access to session denied"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ai/sessions/"+sessID.String()+"/messages", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetPath("/api/v1/ai/sessions/:id/messages")
+	c.SetParamNames("id")
+	c.SetParamValues(sessID.String())
+	c.Set("user_id", userID)
+	c.Set("user_role", "devops")
+
+	err := h.HandleGetSessionMessages(c)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 

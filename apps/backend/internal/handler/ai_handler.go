@@ -1,15 +1,39 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/cifo-monitoring/backend/internal/middleware"
 	"github.com/cifo-monitoring/backend/internal/model"
 	"github.com/cifo-monitoring/backend/internal/service"
+	"github.com/cifo-monitoring/backend/pkg/apperror"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 )
+
+func writeAIServiceError(c echo.Context, err error) error {
+	var appErr *apperror.AppError
+	if errors.As(err, &appErr) {
+		title := http.StatusText(appErr.HTTPStatus)
+		if title == "" {
+			title = "Error"
+		}
+		return c.JSON(appErr.HTTPStatus, middleware.ProblemDetail{
+			Title:    title,
+			Status:   appErr.HTTPStatus,
+			Detail:   appErr.Message,
+			Instance: c.Request().RequestURI,
+		})
+	}
+	return c.JSON(http.StatusInternalServerError, middleware.ProblemDetail{
+		Title:    "Internal Server Error",
+		Status:   http.StatusInternalServerError,
+		Detail:   err.Error(),
+		Instance: c.Request().RequestURI,
+	})
+}
 
 // AIHandler handles ai endpoints
 type AIHandler struct {
@@ -52,15 +76,20 @@ func (h *AIHandler) HandleChat(c echo.Context) error {
 			Instance: c.Request().RequestURI,
 		})
 	}
+	if c.Echo() != nil && c.Echo().Validator != nil {
+		if err := c.Validate(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, middleware.ProblemDetail{
+				Title:    "Bad Request",
+				Status:   http.StatusBadRequest,
+				Detail:   err.Error(),
+				Instance: c.Request().RequestURI,
+			})
+		}
+	}
 
 	resp, err := h.aiService.ProcessChat(c.Request().Context(), userID, role, &req)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, middleware.ProblemDetail{
-			Title:    "Internal Server Error",
-			Status:   http.StatusInternalServerError,
-			Detail:   err.Error(),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, resp)
@@ -120,12 +149,7 @@ func (h *AIHandler) HandleDeleteSession(c echo.Context) error {
 	}
 
 	if err := h.aiService.DeleteSession(c.Request().Context(), sessionID, userID); err != nil {
-		return c.JSON(http.StatusInternalServerError, middleware.ProblemDetail{
-			Title:    "Internal Server Error",
-			Status:   http.StatusInternalServerError,
-			Detail:   err.Error(),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{"message": "session deleted successfully"})
@@ -183,12 +207,7 @@ func (h *AIHandler) HandleGetSessionMessages(c echo.Context) error {
 
 	messages, err := h.aiService.GetSessionMessages(c.Request().Context(), sessionID, userID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, middleware.ProblemDetail{
-			Title:    "Internal Server Error",
-			Status:   http.StatusInternalServerError,
-			Detail:   err.Error(),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, map[string]interface{}{"messages": messages})
@@ -219,14 +238,23 @@ func (h *AIHandler) HandleApproveTool(c echo.Context) error {
 		})
 	}
 
+	var approveBody struct {
+		Approved *bool `json:"approved"`
+	}
+	if c.Request().ContentLength > 0 {
+		_ = c.Bind(&approveBody)
+	}
+	if approveBody.Approved != nil && !*approveBody.Approved {
+		result, err := h.aiService.RejectTool(c.Request().Context(), approvalID, userID, role)
+		if err != nil {
+			return writeAIServiceError(c, err)
+		}
+		return c.JSON(http.StatusOK, result)
+	}
+
 	result, err := h.aiService.ApproveTool(c.Request().Context(), approvalID, userID, role)
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, middleware.ProblemDetail{
-			Title:    "Bad Request",
-			Status:   http.StatusBadRequest,
-			Detail:   err.Error(),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, result)
@@ -259,12 +287,7 @@ func (h *AIHandler) HandleRejectTool(c echo.Context) error {
 
 	result, err := h.aiService.RejectTool(c.Request().Context(), approvalID, userID, role)
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, middleware.ProblemDetail{
-			Title:    "Bad Request",
-			Status:   http.StatusBadRequest,
-			Detail:   err.Error(),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, err)
 	}
 
 	return c.JSON(http.StatusOK, result)
@@ -327,12 +350,7 @@ func (h *AIHandler) HandleGenerateRCA(c echo.Context) error {
 
 	rcaResp, err := h.aiService.GenerateRCAForIncident(c.Request().Context(), incidentID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, middleware.ProblemDetail{
-			Title:    "Internal Server Error",
-			Status:   http.StatusInternalServerError,
-			Detail:   fmt.Sprintf("generate rca: %v", err),
-			Instance: c.Request().RequestURI,
-		})
+		return writeAIServiceError(c, fmt.Errorf("generate rca: %w", err))
 	}
 
 	return c.JSON(http.StatusOK, rcaResp)

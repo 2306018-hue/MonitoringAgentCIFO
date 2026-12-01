@@ -10,7 +10,8 @@ $env:DATABASE_DSN = "postgres://cifo_admin:cifo_secure_password@127.0.0.1:5432/c
 $env:REDIS_ADDR = "127.0.0.1:6379"
 $env:REDIS_PASSWORD = "cifo_redis_secret"
 $env:KEYCLOAK_URL = "http://127.0.0.1:8180"
-$env:ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001"
+$rootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$env:ALLOWED_ORIGINS = "http://localhost:3001,http://127.0.0.1:3001,http://localhost:3000,http://127.0.0.1:3000"
 $env:ARGOCD_URL = "https://127.0.0.1:8443"
 $env:AI_SERVICE_URL = "http://127.0.0.1:8000"
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4318"
@@ -21,7 +22,7 @@ $env:DOCKER_HOST = "tcp://127.0.0.1:2376"
 $env:RATE_LIMIT_PER_MINUTE = "60000"
 
 # Load overrides from root .env if present
-$rootEnv = "d:\agent v2\.env"
+$rootEnv = Join-Path $rootDir ".env"
 if (Test-Path $rootEnv) {
     Get-Content $rootEnv | ForEach-Object {
         $line = $_.Trim()
@@ -36,7 +37,7 @@ if (Test-Path $rootEnv) {
     }
 }
 
-Set-Location "d:\agent v2\apps\backend"
+Set-Location (Join-Path $rootDir "apps\backend")
 
 # Pre-flight check: ensure PostgreSQL is ready before starting backend
 Write-Host "Memeriksa kesiapan database PostgreSQL di port 5432..." -ForegroundColor Cyan

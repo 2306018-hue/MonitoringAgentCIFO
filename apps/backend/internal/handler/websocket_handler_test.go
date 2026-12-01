@@ -53,3 +53,18 @@ func TestWebSocketHandlerInvalidToken(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, http.StatusUnauthorized, httpErr.Code)
 }
+
+func TestWebSocketHandler_CheckOrigin(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	hub := ws.NewHub(logger)
+	h := NewWebSocketHandler(hub, nil, logger)
+	h.SetAllowedOrigins([]string{"http://localhost:3001"})
+
+	reqAllowed := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	reqAllowed.Header.Set("Origin", "http://localhost:3001")
+	assert.True(t, h.checkOrigin(reqAllowed))
+
+	reqEvil := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	reqEvil.Header.Set("Origin", "https://evil.attacker.test")
+	assert.False(t, h.checkOrigin(reqEvil))
+}

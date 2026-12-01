@@ -286,7 +286,11 @@ func (s *Streamer) listenDockerEvents(ctx context.Context) {
 			action := string(event.Action)
 			name := event.Actor.Attributes["name"]
 			if name == "" {
-				name = event.Actor.ID[:12]
+				if len(event.Actor.ID) > 12 {
+					name = event.Actor.ID[:12]
+				} else {
+					name = event.Actor.ID
+				}
 			}
 
 			eventPayload := EventPayload{

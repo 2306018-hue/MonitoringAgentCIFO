@@ -87,6 +87,10 @@ func (s *DefaultSettingsService) UpdateSettings(ctx context.Context, req *model.
 		if req.System.DefaultTheme != nil { req.DefaultTheme = req.System.DefaultTheme }
 		if req.System.Language != nil { req.Language = req.System.Language }
 		if req.System.Timezone != nil { req.Timezone = req.System.Timezone }
+		if req.System.RetentionDays != nil { req.RetentionDays = req.System.RetentionDays }
+		if req.System.RefreshInterval != nil { req.RefreshInterval = req.System.RefreshInterval }
+		if req.System.AIAutoRemediation != nil { req.AIAutoRemediation = req.System.AIAutoRemediation }
+		if req.System.AIAnalysisThreshold != nil { req.AIAnalysisThreshold = req.System.AIAnalysisThreshold }
 		if req.System.AIDefaultModel != nil { req.AIDefaultModel = req.System.AIDefaultModel }
 		if req.System.AIDefaultProvider != nil { req.AIDefaultProvider = req.System.AIDefaultProvider }
 		if req.System.AIMonthlyBudgetUSD != nil { req.AIMonthlyBudgetUSD = req.System.AIMonthlyBudgetUSD }
@@ -105,6 +109,13 @@ func (s *DefaultSettingsService) UpdateSettings(ctx context.Context, req *model.
 		if req.Notification.TelegramEnabled != nil { req.TelegramEnabled = req.Notification.TelegramEnabled }
 		if req.Notification.InAppEnabled != nil { req.InAppEnabled = req.Notification.InAppEnabled }
 		if req.Notification.AlertBatchingWindowSeconds != nil { req.AlertBatchingWindowSeconds = req.Notification.AlertBatchingWindowSeconds }
+		if req.Notification.CriticalAlert != nil { req.CriticalAlert = req.Notification.CriticalAlert }
+		if req.Notification.WarningAlert != nil { req.WarningAlert = req.Notification.WarningAlert }
+		if req.Notification.InfoAlert != nil { req.InfoAlert = req.Notification.InfoAlert }
+		if req.Notification.AutoResolveAlert != nil { req.AutoResolveAlert = req.Notification.AutoResolveAlert }
+		if req.Notification.QuietHoursEnabled != nil { req.QuietHoursEnabled = req.Notification.QuietHoursEnabled }
+		if req.Notification.QuietHoursStart != nil { req.QuietHoursStart = req.Notification.QuietHoursStart }
+		if req.Notification.QuietHoursEnd != nil { req.QuietHoursEnd = req.Notification.QuietHoursEnd }
 	}
 
 	// apply system updates
@@ -119,6 +130,18 @@ func (s *DefaultSettingsService) UpdateSettings(ctx context.Context, req *model.
 	}
 	if req.Timezone != nil {
 		sys.Timezone = *req.Timezone
+	}
+	if req.RetentionDays != nil {
+		sys.RetentionDays = *req.RetentionDays
+	}
+	if req.RefreshInterval != nil {
+		sys.RefreshInterval = *req.RefreshInterval
+	}
+	if req.AIAutoRemediation != nil {
+		sys.AIAutoRemediation = *req.AIAutoRemediation
+	}
+	if req.AIAnalysisThreshold != nil {
+		sys.AIAnalysisThreshold = *req.AIAnalysisThreshold
 	}
 	if req.AIDefaultModel != nil {
 		sys.AIDefaultModel = *req.AIDefaultModel
@@ -164,6 +187,27 @@ func (s *DefaultSettingsService) UpdateSettings(ctx context.Context, req *model.
 	if req.AlertBatchingWindowSeconds != nil {
 		notif.AlertBatchingWindowSeconds = *req.AlertBatchingWindowSeconds
 	}
+	if req.CriticalAlert != nil {
+		notif.CriticalAlert = *req.CriticalAlert
+	}
+	if req.WarningAlert != nil {
+		notif.WarningAlert = *req.WarningAlert
+	}
+	if req.InfoAlert != nil {
+		notif.InfoAlert = *req.InfoAlert
+	}
+	if req.AutoResolveAlert != nil {
+		notif.AutoResolveAlert = *req.AutoResolveAlert
+	}
+	if req.QuietHoursEnabled != nil {
+		notif.QuietHoursEnabled = *req.QuietHoursEnabled
+	}
+	if req.QuietHoursStart != nil {
+		notif.QuietHoursStart = *req.QuietHoursStart
+	}
+	if req.QuietHoursEnd != nil {
+		notif.QuietHoursEnd = *req.QuietHoursEnd
+	}
 
 	// persist system settings
 	updatedSys, err := s.settingsRepo.UpdateSystemSettings(ctx, sys)
@@ -176,6 +220,8 @@ func (s *DefaultSettingsService) UpdateSettings(ctx context.Context, req *model.
 	if err != nil {
 		return nil, fmt.Errorf("update notification settings: %w", err)
 	}
+
+	s.syncTelegramCredentials(updatedNotif)
 
 	// record audit log
 	if s.auditRepo != nil {
@@ -335,6 +381,28 @@ func (s *DefaultSettingsService) ReactivateUser(ctx context.Context, userID stri
 	return updated, nil
 }
 
+func (s *DefaultSettingsService) syncTelegramCredentials(notif *model.NotificationSettings) {
+	if s.telegramSvc == nil || notif == nil {
+		return
+	}
+	updater, ok := s.telegramSvc.(interface{ UpdateCredentials(string, string) })
+	if !ok {
+		return
+	}
+	token := strings.TrimSpace(notif.TelegramBotTokenRef)
+	chatID := strings.TrimSpace(notif.TelegramChatID)
+	// Ignore placeholder vault path or placeholder seeded chat ID so valid env/Vault secrets are not overwritten.
+	if strings.HasPrefix(token, "vault:") {
+		token = ""
+	}
+	if chatID == "-100123456789" {
+		chatID = ""
+	}
+	if token != "" || chatID != "" {
+		updater.UpdateCredentials(token, chatID)
+	}
+}
+
 // TestTelegramNotification sends verification test
 func (s *DefaultSettingsService) TestTelegramNotification(ctx context.Context, actor string, ip string) error {
 	// check notification settings
@@ -348,6 +416,7 @@ func (s *DefaultSettingsService) TestTelegramNotification(ctx context.Context, a
 	}
 
 	if s.telegramSvc != nil {
+		s.syncTelegramCredentials(notif)
 		testIncident := &model.Incident{
 			Title:        "Telegram Integration Verification Test",
 			Description:  "This is a test notification generated from CIFO Platform settings.",
@@ -358,7 +427,9 @@ func (s *DefaultSettingsService) TestTelegramNotification(ctx context.Context, a
 			ResourceID:   "cifo-settings",
 			CreatedAt:    time.Now(),
 		}
-		_ = s.telegramSvc.SendIncidentAlert(ctx, testIncident, false)
+		if err := s.telegramSvc.SendIncidentAlert(ctx, testIncident, false); err != nil {
+			return apperror.NewBadRequest(fmt.Sprintf("telegram dispatch failed: %v", err))
+		}
 	}
 
 	// record audit log

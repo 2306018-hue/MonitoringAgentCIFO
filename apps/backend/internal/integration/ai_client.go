@@ -32,13 +32,19 @@ type AIChatClientResponse struct {
 
 // AIDiagnoseClientResponse rca response from ai service
 type AIDiagnoseClientResponse struct {
-	IncidentID       string  `json:"incident_id"`
-	RCASummary       string  `json:"rca_summary"`
-	ModelUsed        string  `json:"model_used"`
-	ProviderName     string  `json:"provider_name"`
-	InputTokens      int     `json:"input_tokens"`
-	OutputTokens     int     `json:"output_tokens"`
-	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
+	IncidentID         string   `json:"incident_id"`
+	RCASummary         string   `json:"rca_summary"`
+	RootCause          string   `json:"root_cause,omitempty"`
+	ImpactAnalysis     string   `json:"impact_analysis,omitempty"`
+	RecommendedActions []string `json:"recommended_actions,omitempty"`
+	PreventionSteps    []string `json:"prevention_steps,omitempty"`
+	ConfidenceScore    float64  `json:"confidence_score,omitempty"`
+	GeneratedAt        string   `json:"generated_at,omitempty"`
+	ModelUsed          string   `json:"model_used"`
+	ProviderName       string   `json:"provider_name"`
+	InputTokens        int      `json:"input_tokens"`
+	OutputTokens       int      `json:"output_tokens"`
+	EstimatedCostUSD   float64  `json:"estimated_cost_usd"`
 }
 
 // AIClient interface

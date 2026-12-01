@@ -54,6 +54,9 @@ Thumbs.db
 # K3d / Local cluster data
 .k3d/
 kubeconfig
+raw-kubeconfig.yaml
+*kubeconfig*.yaml
+sisa/raw-kubeconfig.yaml
 scratch/
 .cache/
 .gocache/

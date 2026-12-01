@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -291,4 +292,19 @@ func TestTelegramNotification_Success(t *testing.T) {
 
 	err := svc.TestTelegramNotification(context.Background(), "admin@cifo.local", "127.0.0.1")
 	assert.NoError(t, err)
+}
+
+func TestTelegramNotification_PropagatesSendError(t *testing.T) {
+	settingsRepo := new(mockSettingsRepo)
+	tgSvc := &mockTelegramService{sendErr: errors.New("telegram bot token invalid")}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	svc := NewSettingsService(settingsRepo, nil, nil, tgSvc, logger)
+
+	notif := &model.NotificationSettings{ID: "notif-1", TelegramEnabled: true, TelegramChatID: "998877"}
+	settingsRepo.On("GetNotificationSettings", mock.Anything).Return(notif, nil)
+
+	err := svc.TestTelegramNotification(context.Background(), "admin@cifo.local", "127.0.0.1")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "telegram bot token invalid")
 }

@@ -172,7 +172,7 @@ func (r *PostgresAIRepository) CreateMessage(ctx context.Context, m *model.AIMes
 
 // GetMessagesBySession load session messages
 func (r *PostgresAIRepository) GetMessagesBySession(ctx context.Context, sessionID uuid.UUID, limit int) ([]model.AIMessage, error) {
-	// select messages in order
+	// select the most recent N messages then return in chronological (ASC) order
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
@@ -180,7 +180,7 @@ func (r *PostgresAIRepository) GetMessagesBySession(ctx context.Context, session
 		SELECT id, session_id, role, content, model_used, input_tokens, output_tokens, created_at
 		FROM ai_messages
 		WHERE session_id = $1
-		ORDER BY created_at ASC
+		ORDER BY created_at DESC
 		LIMIT $2
 	`
 	rows, err := r.pool.Query(ctx, query, sessionID, limit)
@@ -196,6 +196,9 @@ func (r *PostgresAIRepository) GetMessagesBySession(ctx context.Context, session
 			return nil, fmt.Errorf("scan ai message: %w", err)
 		}
 		messages = append(messages, m)
+	}
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
 	}
 	return messages, nil
 }
@@ -226,6 +229,8 @@ func (r *PostgresAIRepository) GetUsageStats(ctx context.Context, userID *uuid.U
 	// aggregate usage query
 	query := `
 		SELECT 
+			COALESCE(SUM(input_tokens), 0) as prompt_tokens,
+			COALESCE(SUM(output_tokens), 0) as completion_tokens,
 			COALESCE(SUM(input_tokens + output_tokens), 0) as total_tokens,
 			COALESCE(SUM(estimated_cost_usd), 0.0) as total_cost,
 			COUNT(id) as req_count
@@ -237,10 +242,30 @@ func (r *PostgresAIRepository) GetUsageStats(ctx context.Context, userID *uuid.U
 		ModelBreakdown:    make(map[string]int),
 	}
 
-	err := r.pool.QueryRow(ctx, query, userID).Scan(&stats.TotalTokens, &stats.TotalCostUSD, &stats.RequestCount)
+	err := r.pool.QueryRow(ctx, query, userID).Scan(
+		&stats.PromptTokens,
+		&stats.CompletionTokens,
+		&stats.TotalTokens,
+		&stats.TotalCostUSD,
+		&stats.RequestCount,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("get ai usage summary: %w", err)
 	}
+	stats.TotalCalls = stats.RequestCount
+
+	// count sessions and messages
+	_ = r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(id) FROM ai_sessions WHERE ($1::uuid IS NULL OR user_id = $1)`,
+		userID,
+	).Scan(&stats.TotalSessions)
+
+	_ = r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(m.id) FROM ai_messages m JOIN ai_sessions s ON m.session_id = s.id WHERE ($1::uuid IS NULL OR s.user_id = $1)`,
+		userID,
+	).Scan(&stats.TotalMessages)
 
 	// provider breakdown
 	pQuery := `
@@ -271,11 +296,16 @@ func (r *PostgresAIRepository) GetUsageStats(ctx context.Context, userID *uuid.U
 	mRows, err := r.pool.Query(ctx, mQuery, userID)
 	if err == nil {
 		defer mRows.Close()
+		topCount := 0
 		for mRows.Next() {
 			var m string
 			var c int
 			if err := mRows.Scan(&m, &c); err == nil {
 				stats.ModelBreakdown[m] = c
+				if c > topCount {
+					topCount = c
+					stats.ActiveModel = m
+				}
 			}
 		}
 	}

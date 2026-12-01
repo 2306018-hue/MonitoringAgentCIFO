@@ -6,6 +6,11 @@ frontend:
   replicaCount: 1
   autoscaling:
     enabled: false
+  pdb:
+    enabled: false
+  env:
+    NEXT_PUBLIC_BACKEND_URL: https://staging.cifo.internal
+    NEXT_PUBLIC_WS_URL: wss://staging.cifo.internal/ws
   resources:
     limits:
       cpu: 300m
@@ -18,6 +23,8 @@ backend:
   replicaCount: 1
   autoscaling:
     enabled: false
+  pdb:
+    enabled: false
   resources:
     limits:
       cpu: 500m
@@ -26,8 +33,9 @@ backend:
       cpu: 100m
       memory: 128Mi
   env:
-    ENVIRONMENT: "staging"
+    APP_ENV: "staging"
     LOG_LEVEL: "DEBUG"
+    ALLOWED_ORIGINS: "https://staging.cifo.internal"
 
 aiService:
   replicaCount: 1
@@ -58,7 +66,7 @@ ingress:
         - path: /
           pathType: Prefix
           service: frontend
-          port: 3000
+          port: 3001
   tls:
     - secretName: cifo-staging-tls
       hosts:

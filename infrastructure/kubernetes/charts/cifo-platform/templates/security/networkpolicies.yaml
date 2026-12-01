@@ -31,6 +31,8 @@ spec:
   ingress:
     - ports:
         - protocol: TCP
+          port: 3001
+        - protocol: TCP
           port: 3000
   egress:
     - to:
@@ -97,16 +99,26 @@ spec:
               app.kubernetes.io/component: ai-service
       ports:
         - protocol: TCP
-          port: 50051
-        - protocol: TCP
           port: 8000
     - ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
+          port: 53
+        - protocol: TCP
           port: 443
         - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8180
+        - protocol: TCP
           port: 8200
+        - protocol: TCP
+          port: 8428
+        - protocol: TCP
+          port: 2375
+        - protocol: TCP
+          port: 2376
 
 ---
 apiVersion: networking.k8s.io/v1
@@ -132,15 +144,19 @@ spec:
               app.kubernetes.io/component: backend
       ports:
         - protocol: TCP
-          port: 50051
-        - protocol: TCP
           port: 8000
   egress:
     - ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
+          port: 53
+        - protocol: TCP
           port: 443
+        - protocol: TCP
+          port: 8200
+        - protocol: TCP
+          port: 11434
 
 ---
 apiVersion: networking.k8s.io/v1

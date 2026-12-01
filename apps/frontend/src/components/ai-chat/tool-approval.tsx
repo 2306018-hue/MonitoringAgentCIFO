@@ -19,10 +19,12 @@ export const ToolApproval: React.FC<ToolApprovalProps> = ({
   const [showRejectInput, setShowRejectInput] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
 
+  const actionId = toolCall.approval_id || toolCall.id;
+
   const handleApprove = async () => {
     setIsSubmitting(true);
     try {
-      await onApprove(toolCall.id);
+      await onApprove(actionId);
     } finally {
       setIsSubmitting(false);
     }
@@ -31,7 +33,7 @@ export const ToolApproval: React.FC<ToolApprovalProps> = ({
   const handleReject = async () => {
     setIsSubmitting(true);
     try {
-      await onReject(toolCall.id, rejectReason || "Rejected by user");
+      await onReject(actionId, rejectReason || "Rejected by user");
     } finally {
       setIsSubmitting(false);
       setShowRejectInput(false);

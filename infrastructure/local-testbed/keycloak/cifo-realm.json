@@ -37,13 +37,17 @@
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": true,
-      "rootUrl": "http://localhost:3000",
-      "baseUrl": "http://localhost:3000",
+      "rootUrl": "http://localhost:3001",
+      "baseUrl": "http://localhost:3001",
       "redirectUris": [
+        "http://localhost:3001/*",
+        "http://127.0.0.1:3001/*",
         "http://localhost:3000/*",
         "http://127.0.0.1:3000/*"
       ],
       "webOrigins": [
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "+"

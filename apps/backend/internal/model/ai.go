@@ -83,6 +83,7 @@ type AIChatRequest struct {
 	Message         string     `json:"message" validate:"required"`
 	Provider        *string    `json:"provider,omitempty"`
 	ModelPreference *string    `json:"model_preference,omitempty"`
+	Model           *string    `json:"model,omitempty"`
 }
 
 // AIChatResponse chat response
@@ -92,11 +93,15 @@ type AIChatResponse struct {
 	Role             string       `json:"role"`
 	Content          string       `json:"content"`
 	Reply            string       `json:"reply,omitempty"`
+	Provider         string       `json:"provider,omitempty"`
+	Model            string       `json:"model,omitempty"`
 	ModelUsed        string       `json:"model_used"`
 	ProviderName     string       `json:"provider_name"`
 	InputTokens      int          `json:"input_tokens"`
 	OutputTokens     int          `json:"output_tokens"`
 	EstimatedCostUSD float64      `json:"estimated_cost_usd"`
+	CostUSD          float64      `json:"cost_usd"`
+	LatencyMs        int          `json:"latency_ms"`
 	ToolCalls        []AIToolCall `json:"tool_calls"`
 	SecurityFlag     *string      `json:"security_flag,omitempty"`
 }
@@ -108,11 +113,17 @@ type ToolApprovalRequest struct {
 
 // AIUsageStats usage summary
 type AIUsageStats struct {
-	TotalTokens      int               `json:"total_tokens"`
-	TotalCostUSD     float64           `json:"total_cost_usd"`
-	RequestCount     int               `json:"request_count"`
-	ProviderBreakdown map[string]int    `json:"provider_breakdown"`
-	ModelBreakdown   map[string]int    `json:"model_breakdown"`
+	TotalTokens       int            `json:"total_tokens"`
+	TotalCostUSD      float64        `json:"total_cost_usd"`
+	RequestCount      int            `json:"request_count"`
+	PromptTokens      int            `json:"prompt_tokens"`
+	CompletionTokens  int            `json:"completion_tokens"`
+	TotalCalls        int            `json:"total_calls"`
+	TotalSessions     int            `json:"total_sessions"`
+	TotalMessages     int            `json:"total_messages"`
+	ActiveModel       string         `json:"active_model,omitempty"`
+	ProviderBreakdown map[string]int `json:"provider_breakdown"`
+	ModelBreakdown    map[string]int `json:"model_breakdown"`
 }
 
 // RCARequest rca query
@@ -122,9 +133,15 @@ type RCARequest struct {
 
 // RCAResponse rca result
 type RCAResponse struct {
-	IncidentID       uuid.UUID `json:"incident_id"`
-	RCASummary       string    `json:"rca_summary"`
-	ModelUsed        string    `json:"model_used"`
-	ProviderName     string    `json:"provider_name"`
-	EstimatedCostUSD float64   `json:"estimated_cost_usd"`
+	IncidentID         uuid.UUID `json:"incident_id"`
+	RCASummary         string    `json:"rca_summary"`
+	RootCause          string    `json:"root_cause,omitempty"`
+	ImpactAnalysis     string    `json:"impact_analysis,omitempty"`
+	RecommendedActions []string  `json:"recommended_actions,omitempty"`
+	PreventionSteps    []string  `json:"prevention_steps,omitempty"`
+	ConfidenceScore    float64   `json:"confidence_score,omitempty"`
+	GeneratedAt        string    `json:"generated_at,omitempty"`
+	ModelUsed          string    `json:"model_used"`
+	ProviderName       string    `json:"provider_name"`
+	EstimatedCostUSD   float64   `json:"estimated_cost_usd"`
 }

@@ -13,10 +13,6 @@ spec:
       targetPort: 8000
       protocol: TCP
       name: http
-    - port: {{ .Values.aiService.service.grpcPort }}
-      targetPort: 50051
-      protocol: TCP
-      name: grpc
   selector:
     {{- include "cifo.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: ai-service

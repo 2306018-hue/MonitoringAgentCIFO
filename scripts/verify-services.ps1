@@ -11,10 +11,10 @@ Write-Host "==========================================================" -Foregro
 
 # 1. PostgreSQL
 $pg = docker exec cifo-postgres pg_isready -U cifo_admin -d cifo_db 2>&1
-$pgCount = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -t -c "SELECT COUNT(*) FROM roles;" 2>&1
+$pgCount = docker exec cifo-postgres psql -U cifo_admin -d cifo_db -t -c "SELECT COUNT(*) FROM users;" 2>&1
 Write-Host "[1/8] PostgreSQL 16 (port 5432):" -ForegroundColor Green
 Write-Host "      Status: $pg"
-Write-Host "      Roles count in database: $($pgCount.Trim())"
+Write-Host "      Users count in database: $($pgCount.Trim())"
 
 # 2. Redis
 $redis = docker exec cifo-redis redis-cli -a cifo_redis_secret ping 2>&1

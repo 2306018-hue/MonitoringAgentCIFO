@@ -16,7 +16,7 @@ Write-Host "================================================================" -F
 Write-Host "`n[1/4] Menghentikan proses Backend, AI, dan Frontend..." -ForegroundColor Cyan
 
 # Stop server.exe
-Get-Process -Name "server" -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*agent v2*" } | Stop-Process -Force
+Get-Process -Name "server" -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$rootDir*" } | Stop-Process -Force
 Write-Host "  -> Backend server dihentikan." -ForegroundColor Green
 
 # Stop uvicorn / python ai service

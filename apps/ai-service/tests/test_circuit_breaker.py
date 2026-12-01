@@ -24,3 +24,16 @@ def test_circuit_breaker_trip_and_recover() -> None:
 
     cb.record_success()
     assert cb.state == CircuitState.CLOSED
+
+
+def test_circuit_breaker_reopens_immediately_from_half_open() -> None:
+    cb = CircuitBreaker(failure_threshold=3, recovery_time_seconds=120, window_seconds=60)
+    cb.state = CircuitState.OPEN
+    cb.last_state_change = cb.last_state_change - 125
+
+    assert cb.can_execute() is True
+    assert cb.state == CircuitState.HALF_OPEN
+
+    cb.record_failure()
+    assert cb.state == CircuitState.OPEN
+    assert cb.can_execute() is False
